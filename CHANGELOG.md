@@ -11,6 +11,16 @@
 
 ### Added
 
+- `scripts/scope-audit.ts` 的新一档 `unnamed`：`仓库路径` 解析出目录、`下一步` 一个存在的目录都没写时，
+  再把目录名拿到行的自身文本（标题 + `简要描述` + `下一步`）里找一遍——找不到就说明「仓库格是默认值，
+  不是声明」`reczz28QOfrbeaIn` 就是这一形状（格写 vault，散文只谈 patrol 脚本与 `[preflight]`）。
+  比较先折叠大小写与标点，复合名允许按段命中（`articleeditor` ≅ `articleeditor-tmp`），通用段
+  （`tmp`/`src`/`docs`…）不许单独顶替仓名，短于 3 字不比；判定顺序不变，`unnamed` 只可能出现在原本的
+  `silent` 里，且它是嫌疑不是证据。rev 4419 实测：`rows 78 · aligned 2 · drift 3 · no-root 2 · unnamed 19 ·
+  silent 52`，`due 12 · unnamed 3 · silent 9`；due 集那 3 行全指向 Obsidian vault。
+  测试 `tests/scope-audit.spec.ts` 15 → 22 passed；`npx vitest run` 333 passed（23 files）。
+  读数与读法记在 `docs/local-json-round.md`「2026-11-26（三）」。
+
 - `scripts/scope-audit.ts` + `tests/scope-audit.spec.ts` + `docs/split-proposals.md`：量「行的 `仓库路径` 是不是它
   `下一步` 真正动的目录」。判据只一条——`下一步` 里写出、且磁盘上真实存在的目录，是否落在该行 `仓库路径`
   的候选目录里；不存在的 token 单列 `unreadable`，永不计入 `drift`（散文噪声不是事实）。四种判定分开：

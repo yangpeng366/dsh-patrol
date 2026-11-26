@@ -8,14 +8,26 @@
  *   - the *verdict* (`readScope()`), which is only `drift` when a directory that exists lies outside
  *     every root. `aligned`, `no-root` and `silent` are different answers and the report keeps them
  *     apart, because `silent` is the majority: a row can be dispatched out of scope without ever
- *     writing a path down.
+ *     writing a path down. `unnamed` is the sharper half of that silence — no path, and the repo's
+ *     own name written nowhere in the row, which is how a repo cell becomes a default instead of a
+ *     claim.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { auditRecords, contains, parseArgs, pathsIn, readScope, renderReport, tally } from '../scripts/scope-audit.ts'
+import {
+  auditRecords,
+  contains,
+  namesRepo,
+  parseArgs,
+  pathsIn,
+  readScope,
+  renderReport,
+  repoNames,
+  tally,
+} from '../scripts/scope-audit.ts'
 
 describe('pathsIn', () => {
   it('reads an absolute path out of prose and trims the sentence marks after it', () => {
@@ -44,6 +56,37 @@ describe('contains', () => {
   it('rejects a sibling that only shares a prefix', () => {
     expect(contains('D:\\gitAll\\mpd', 'D:\\gitAll\\mpd-front')).toBe(false)
     expect(contains('D:\\gitAll\\mpd', 'D:\\gitAll')).toBe(false)
+  })
+})
+
+describe('namesRepo', () => {
+  it('reads the folder name however the prose spells it', () => {
+    expect(namesRepo(['dsh-patrol'], 'DSH Patrol 插件')).toBe(true)
+    expect(namesRepo(['dsh-patrol'], '在 dshpatrol 里补一条用例')).toBe(true)
+  })
+
+  it('accepts the part of a compound name that identifies it', () => {
+    expect(namesRepo(['articleeditor-tmp'], 'articleeditor MCH 组稿同步')).toBe(true)
+    expect(namesRepo(['awesome-jev'], 'Jev 决策模式吸收清单')).toBe(true)
+    // `tmp` alone identifies nothing, so it is not allowed to stand in for the name.
+    expect(namesRepo(['articleeditor-tmp'], 'tmp 目录里先放一下')).toBe(false)
+  })
+
+  it('does not find a name that is written nowhere', () => {
+    expect(namesRepo(['当前项目'], '继续找静默降级缺口')).toBe(false)
+    expect(namesRepo(['manuscript-writer'], '文稿智能工作台 · pi-agent skill')).toBe(false)
+  })
+
+  it('makes no claim when the cell proved no directory', () => {
+    expect(namesRepo([], '继续观察')).toBe(true)
+  })
+})
+
+describe('repoNames', () => {
+  it('keeps the folder as written and drops names too short to distinguish anything', () => {
+    expect(repoNames(['D:\\gitAll\\dsh-patrol'])).toEqual(['dsh-patrol'])
+    expect(repoNames(['D:\\gitAll\\dsh-patrol\\', 'D:\\gitAll\\dsh-patrol'])).toEqual(['dsh-patrol'])
+    expect(repoNames(['C:\\', 'D:\\a'])).toEqual([])
   })
 })
 
@@ -83,19 +126,32 @@ describe('readScope', () => {
 
   it('does not count a file that is not there yet — only what exists proves scope', () => {
     const reading = readScope(`新建 ${join(other, 'later.ps1')}`, repo)
-    expect(reading.verdict).toBe('silent')
+    // Nothing proves scope, and the row never writes the repo's own name either: the unnamed tier.
+    expect(reading.verdict).toBe('unnamed')
     expect(reading.unreadable).toEqual([join(other, 'later.ps1')])
   })
 
-  it('is silent when the row names no directory at all', () => {
-    const reading = readScope('继续补自检，抽成纯函数', repo)
+  it('is silent when the row names no directory but does name its repo', () => {
+    const reading = readScope('继续补自检，抽成纯函数，仍然在 repo 内', repo)
     expect(reading.verdict).toBe('silent')
     expect(reading.roots).toEqual([repo])
+    expect(reading.mentioned).toBe(true)
+  })
+
+  it('is unnamed when the cell points at a directory the row never mentions', () => {
+    const reading = readScope('继续找静默降级缺口：写回失败吞异常', repo, '巡检执行方式改造')
+    expect(reading.verdict).toBe('unnamed')
+    expect(reading.repoNames).toEqual(['repo'])
+    expect(reading.mentioned).toBe(false)
+  })
+
+  it('reads the title and description for the name, not only 下一步', () => {
+    expect(readScope('继续补用例', repo, 'repo 的 scope-audit').verdict).toBe('silent')
   })
 
   it('never counts a path that is not on disk', () => {
     const missing = join(root, 'nope', 'gone.md')
-    const reading = readScope(`见 ${missing} 的第 3 节`, repo)
+    const reading = readScope(`在 repo 里见 ${missing} 的第 3 节`, repo)
     expect(reading.verdict).toBe('silent')
     expect(reading.unreadable).toEqual([missing])
   })
@@ -111,10 +167,11 @@ describe('readScope', () => {
   it('reads an annotated cell for what it resolves to, not for how it is written', () => {
     const reading = readScope('看看别的目录', `${repo}（本地检出）`)
     // The Gate calls the cell ambiguous (it hands no single path to a Ticket), but the audit still
-    // reads the directory the cell names: that is the candidate work would land in.
+    // reads the directory the cell names: that is the candidate work would land in. No path and no
+    // repo name in the prose, so the reading is the unnamed tier rather than plain silence.
     expect(reading.rootReason).toBe('repo-path-ambiguous')
     expect(reading.roots).toEqual([repo])
-    expect(reading.verdict).toBe('silent')
+    expect(reading.verdict).toBe('unnamed')
   })
 
   it('counts a file at the root itself as drift only when it is elsewhere', () => {
@@ -125,7 +182,7 @@ describe('readScope', () => {
 })
 
 describe('report', () => {
-  it('keeps the four verdicts apart and names both sides of a drift', () => {
+  it('keeps the verdicts apart and names both sides of a drift', () => {
     const root = mkdtempSync(join(tmpdir(), 'scope-report-'))
     try {
       const repo = join(root, 'repo')
@@ -137,17 +194,20 @@ describe('report', () => {
       const records = [
         { id: 'a', title: 'aligned', nextStep: `改 ${join(repo, 'x')}`, intervalMin: 60, repoPath: repo },
         { id: 'b', title: 'drift', nextStep: `改 ${join(other, 'y')}`, intervalMin: 60, repoPath: repo },
-        { id: 'c', title: 'silent', nextStep: '继续观察', intervalMin: 60, repoPath: repo },
+        { id: 'c', title: 'silent', nextStep: '继续观察 repo 的写法', intervalMin: 60, repoPath: repo },
         { id: 'd', title: 'no-root', nextStep: `改 ${other}`, intervalMin: 0, repoPath: '' },
+        { id: 'e', title: '巡检执行方式改造', nextStep: '继续找静默降级缺口', intervalMin: 0, repoPath: repo },
       ]
       const readings = auditRecords(records)
-      expect(tally(readings)).toEqual({ aligned: 1, drift: 1, 'no-root': 1, silent: 1 })
+      expect(tally(readings)).toEqual({ aligned: 1, drift: 1, 'no-root': 1, unnamed: 1, silent: 1 })
       const report = renderReport('fixture.ndjson', readings, new Set(['a', 'b', 'c']))
-      expect(report).toContain('rows 4 · aligned 1 · drift 1 · no-root 1 · silent 1')
-      expect(report).toContain('due  3 · aligned 1 · drift 1 · no-root 0 · silent 1')
+      expect(report).toContain('rows 5 · aligned 1 · drift 1 · no-root 1 · unnamed 1 · silent 1')
+      expect(report).toContain('due  3 · aligned 1 · drift 1 · no-root 0 · unnamed 0 · silent 1')
       expect(report).toContain('b [due] drift')
       expect(report).toContain(`下一步 names ${other} — outside every root`)
-      expect(report).toContain('silent = 下一步 names no directory on disk')
+      expect(report).toContain(`e [off] 巡检执行方式改造 → ${repo} · never says repo`)
+      expect(report).toContain('silent = no directory on disk')
+      expect(report).toContain('unnamed = no directory on disk and the repo name never appears')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

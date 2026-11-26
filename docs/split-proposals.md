@@ -181,7 +181,7 @@ due  12 · aligned 0 · drift 0 · no-root 0 · silent 12
 | 脚本 | 回答的问题 | 是否判行 |
 | --- | --- | --- |
 | `repo-cell-audit.mjs` | 表级：`仓库路径` 每格是什么状态、人要做哪一步 | 否（只看格） |
-| `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里 | 是（只读两个格） |
+| `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里；连仓名都不写的行单列 | 是（读 `仓库路径` + 标题/`简要描述`/`下一步`） |
 | `local-json-round.ts` | 当下：这一轮 due 行里，仓库事实占 `ignored` 多少 | 是（真跑 Gate） |
 | `rewrite-rehearsal.ts` | 假设：改写后词表翻不翻得动；拆成两行后各自被读成什么 | 否（只看给定改写/拆行） |
 | `shadow-run.mjs` | 同上，但直连 Bitable 源、需要 lark 身份 | 是 |
@@ -199,9 +199,9 @@ due  12 · aligned 0 · drift 0 · no-root 0 · silent 12
 
 ```powershell
 npx tsc --noEmit                                     # clean
-npx vitest run tests/scope-audit.spec.ts             # 15 passed
+npx vitest run tests/scope-audit.spec.ts             # 22 passed
 npx vitest run tests/rewrite-rehearsal.spec.ts       # 12 passed
-npx vitest run                                       # 326 passed (23 files)
+npx vitest run                                       # 333 passed (23 files)
 node scripts/scope-audit.ts                          # 上面 §5 的读数
 node scripts/rewrite-rehearsal.ts                    # 上面 §4 的读数
 ```

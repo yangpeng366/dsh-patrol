@@ -19,12 +19,26 @@
  *     counted as drift;
  *   - **verdict** — `drift` when at least one named directory lies outside every root, `aligned`
  *     when all of them lie inside, `no-root` when the row names a directory but has no repo root to
- *     contain it, `silent` when it names no directory at all.
+ *     contain it, `unnamed` when it names no directory and never names its own repo either, `silent`
+ *     when it names no directory at all.
  *
  * `silent` is the honest name for "the row does not say where it acts": on this table it is the
  * majority, and it is why the drift count is a lower bound, not a total. A row whose cell is wrong
  * but whose prose never writes a path (`reczz28QOfrbeaIn`) lands there, and no amount of scanning
  * the cell can find it.
+ *
+ * One step further, and the cell itself becomes readable as evidence: `unnamed` is a row that names
+ * no directory **and** whose `仓库路径` directory name never appears anywhere in the row's own text
+ * (title, `简要描述`, `下一步`). `reczz28QOfrbeaIn` is the shape — its cell names the Obsidian vault,
+ * its `下一步` talks about patrol scripts and preflight flags, and the word the cell depends on
+ * ("当前项目") is written nowhere in the row. That is not proof of drift; it is the cheapest possible
+ * reading of "the repo cell is a default, not a claim", and it costs one substring per row.
+ *
+ * The names compared are directory basenames, case-folded and stripped of punctuation, so
+ * `dsh-patrol` matches `DSH Patrol` in prose, plus the identifying parts of a compound name
+ * (`articleeditor` in `articleeditor-tmp`), and are skipped when shorter than three characters.
+ * A row that names its repo but no path stays plain `silent`: silence plus a name is still a scope
+ * claim; silence without one is not.
  *
  *   node scripts/scope-audit.ts                    # newest dump under .artifacts/direction
  *   node scripts/scope-audit.ts --dump <path>      # explicit dump
@@ -77,7 +91,11 @@ export interface ScopeReading {
   outside: string[]
   /** Path tokens that are not on disk — prose noise or a typo, never counted as drift. */
   unreadable: string[]
-  verdict: 'aligned' | 'drift' | 'no-root' | 'silent'
+  /** Basenames of the roots, normalised, that the text was actually searched for. */
+  repoNames: string[]
+  /** Whether any of `repoNames` occurs in the row's own text; true when there is nothing to search. */
+  mentioned: boolean
+  verdict: 'aligned' | 'drift' | 'no-root' | 'unnamed' | 'silent'
 }
 
 /** Whether `child` is `root` itself or lies below it. Case-folded: this is a Windows table. */
@@ -124,13 +142,100 @@ function locate(raw: string): { named?: NamedDir; unreadable?: string } {
   return { unreadable: raw }
 }
 
+/** Case-folded, punctuation-free form of text, so a name is searched for the way people write it. */
+export function foldText(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
 /**
- * One row's scope reading, from the two cells that decide it.
+ * Segments of a repo folder name that are too generic to identify it (`tmp` in `articleeditor-tmp`).
+ *
+ * Only used for the partial reading: the full basename is always searched for, generic or not.
+ */
+const GENERIC_SEGMENTS = new Set([
+  'tmp',
+  'temp',
+  'repos',
+  'repo',
+  'gitall',
+  'src',
+  'lib',
+  'app',
+  'apps',
+  'docs',
+  'doc',
+  'test',
+  'tests',
+  'dev',
+  'main',
+  'master',
+  'new',
+  'old',
+  'work',
+  'home',
+  'users',
+  'code',
+  'data',
+  'local',
+  'bin',
+  'build',
+  'dist',
+  'tools',
+  'script',
+  'scripts',
+  'plugin',
+  'plugins',
+  'skill',
+  'skills',
+])
+
+/**
+ * Directory names a row can use to say which repo it means, as written.
+ *
+ * A basename shorter than three characters (`C:\`, `D:\a`) cannot distinguish anything, so it is
+ * dropped rather than allowed to match every sentence.
+ */
+export function repoNames(roots: readonly string[]): string[] {
+  const names: string[] = []
+  for (const root of roots) {
+    const folder = root.split(/[\\/]+/).filter((part) => part !== '').pop() ?? ''
+    if (foldText(folder).length < 3) continue
+    if (!names.includes(folder)) names.push(folder)
+  }
+  return names
+}
+
+/**
+ * Whether the row's text names its repo at all.
+ *
+ * Two readings, because prose uses both: the whole folder name (`articleeditor-tmp` written out),
+ * or the part that identifies it (`articleeditor`, `Jev` in `awesome-jev`). Only when neither
+ * occurs does the row fail to name the place it acts — the `reczz28QOfrbeaIn` shape, whose cell
+ * says `…\当前项目` and whose prose says neither "当前项目" nor any other part of it.
+ *
+ * An empty name list is "nothing to search": the cell proved no directory, so no claim is made.
+ */
+export function namesRepo(names: readonly string[], text: string): boolean {
+  if (names.length === 0) return true
+  const folded = foldText(text)
+  for (const name of names) {
+    if (folded.includes(foldText(name))) return true
+    const parts = name.split(/[\s._-]+/).map(foldText).filter((part) => part.length >= 3 && !GENERIC_SEGMENTS.has(part))
+    if (parts.some((part) => folded.includes(part))) return true
+  }
+  return false
+}
+
+/**
+ * One row's scope reading, from the cells that decide it.
+ *
+ * `context` is the row's own prose (title, `简要描述`) — searched only for the repo's name, never for
+ * paths, because a title is a label rather than a statement of where the work lands.
  *
  * Exported because `rewrite-rehearsal` reads its split proposals through the same function: a
  * proposed in-repo half is only useful if its own `下一步` sits inside its own `仓库路径`.
  */
-export function readScope(nextStep: string, repoPath: string): Omit<ScopeReading, 'id' | 'title'> {
+export function readScope(nextStep: string, repoPath: string, context = ''): Omit<ScopeReading, 'id' | 'title'> {
   const fact = inspectRepoPath(repoPath)
   const roots = fact.candidates.filter((candidate) => candidate.kind === 'directory').map((candidate) => candidate.path)
   const named: NamedDir[] = []
@@ -141,16 +246,30 @@ export function readScope(nextStep: string, repoPath: string): Omit<ScopeReading
     else if (located.unreadable !== undefined) unreadable.push(located.unreadable)
   }
   const outside = named.filter((entry) => !roots.some((root) => contains(root, entry.path))).map((entry) => entry.path)
+  const names = repoNames(roots)
+  const mentioned = namesRepo(names, `${context}\n${nextStep}`)
   const verdict: ScopeReading['verdict'] =
-    named.length === 0 ? 'silent' : roots.length === 0 ? 'no-root' : outside.length === 0 ? 'aligned' : 'drift'
-  return { roots, rootReason: fact.reason, named, outside, unreadable, verdict }
+    named.length > 0
+      ? roots.length === 0
+        ? 'no-root'
+        : outside.length === 0
+          ? 'aligned'
+          : 'drift'
+      : roots.length > 0 && !mentioned
+        ? 'unnamed'
+        : 'silent'
+  return { roots, rootReason: fact.reason, named, outside, unreadable, repoNames: names, mentioned, verdict }
 }
 
 /** Every row of a dump, in table order. */
 export function auditRecords(records: readonly Record<string, unknown>[]): ScopeReading[] {
   return records.map((record) => {
     const item = normalizeItem(record)
-    return { id: item.id, title: item.title, ...readScope(item.nextStep, item.repoPath) }
+    return {
+      id: item.id,
+      title: item.title,
+      ...readScope(item.nextStep, item.repoPath, `${item.title}\n${item.description}`),
+    }
   })
 }
 
@@ -160,7 +279,7 @@ export function dueIds(records: readonly Record<string, unknown>[]): string[] {
 }
 
 export function tally(readings: readonly ScopeReading[]): Record<ScopeReading['verdict'], number> {
-  const counts: Record<ScopeReading['verdict'], number> = { aligned: 0, drift: 0, 'no-root': 0, silent: 0 }
+  const counts: Record<ScopeReading['verdict'], number> = { aligned: 0, drift: 0, 'no-root': 0, unnamed: 0, silent: 0 }
   for (const reading of readings) counts[reading.verdict] += 1
   return counts
 }
@@ -173,13 +292,12 @@ export function renderReport(dump: string, readings: readonly ScopeReading[], du
   lines.push('scope-audit — is 仓库路径 the directory that 下一步 touches?')
   lines.push(`dump: ${dump}`)
   lines.push('')
-  lines.push(
-    `rows ${readings.length} · aligned ${counts.aligned} · drift ${counts.drift} · no-root ${counts['no-root']} · silent ${counts.silent}`,
-  )
-  lines.push(
-    `due  ${dueReadings.length} · aligned ${dueCounts.aligned} · drift ${dueCounts.drift} · no-root ${dueCounts['no-root']} · silent ${dueCounts.silent}`,
-  )
-  lines.push('silent = 下一步 names no directory on disk; the drift count is a floor, not a total')
+  const line = (label: string, total: number, counts: Record<ScopeReading['verdict'], number>): string =>
+    `${label} ${total} · aligned ${counts.aligned} · drift ${counts.drift} · no-root ${counts['no-root']} · unnamed ${counts.unnamed} · silent ${counts.silent}`
+  lines.push(line('rows', readings.length, counts))
+  lines.push(line('due ', dueReadings.length, dueCounts))
+  lines.push('silent = no directory on disk, but the row does name its repo; the drift count is a floor, not a total')
+  lines.push('unnamed = no directory on disk and the repo name never appears in the row text (reczz28QOfrbeaIn shape)')
   for (const verdict of ['drift', 'no-root'] as const) {
     const group = readings.filter((reading) => reading.verdict === verdict)
     lines.push('')
@@ -191,6 +309,15 @@ export function renderReport(dump: string, readings: readonly ScopeReading[], du
       lines.push(`    仓库路径 ${reading.roots.length > 0 ? reading.roots.join(' | ') : '(no directory)'} [${reading.rootReason}]`)
       for (const path of reading.outside) lines.push(`    下一步 names ${path} — outside every root`)
     }
+  }
+  // One line per row: this tier is a count first, and a 34-row block of three lines each buries it.
+  const unnamed = readings.filter((reading) => reading.verdict === 'unnamed')
+  lines.push('')
+  lines.push(`--- unnamed (${unnamed.length}) — cell names a directory, row text never does ---`)
+  if (unnamed.length === 0) lines.push('  (none)')
+  for (const reading of unnamed) {
+    const mark = due.has(reading.id) ? 'due' : 'off'
+    lines.push(`  ${reading.id} [${mark}] ${reading.title} → ${reading.roots.join(' | ')} · never says ${reading.repoNames.join(' | ')}`)
   }
   const noisy = readings.filter((reading) => reading.unreadable.length > 0)
   lines.push('')

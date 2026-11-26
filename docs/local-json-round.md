@@ -176,12 +176,36 @@ RESULT: MEASURED (the flip tally above is the answer; every control went back to
 - **拆行后要立刻量 `observed`，不是量表格。** 建行的目的就是把 observe 的样本从 0 抬起来；建议建行后同一轮跑
   `local-json-round.ts --dump --any-repo`，看 `observed` 是否变正。
 
+## 2026-11-26（三）：`scope-audit` 加一档 `unnamed`——仓名在行内文本里从未出现
+
+上一轮的 `silent 70` 里混着两种行：一种「没写目录，但说了是哪个仓」，另一种「连仓名都没写」。
+`reczz28QOfrbeaIn` 属于后者：格写 `…\Obsidian Vault\当前项目`，`下一步` 说的是 `[preflight]` 日志和
+`-SkipFormPreflight`，全文找不到「当前项目」三个字。这种格子不是声明，是默认值。
+
+本轮加的一档只干一件事：`仓库路径` 解析出目录、`下一步` 却没写任何存在的目录时，再拿目录名去
+行的自身文本（标题 + `简要描述` + `下一步`）里找一遍。找到 → 仍是 `silent`；找不到 → `unnamed`。
+
+- 名字比较先大小写折叠、去标点（`dsh-patrol` 能对上 `DSH Patrol`）；复合名允许按段命中
+  （`articleeditor` 能对上 `articleeditor-tmp`，`Jev` 能对上 `awesome-jev`），但 `tmp` / `src` / `docs`
+  这类通用段不许单独顶替仓名；短于 3 字的名字不比。
+- 判定顺序不变：写了存在的目录就照旧 `aligned` / `drift` / `no-root`，`unnamed` 只在「一个目录都没写」时
+  才有机会出现。它是嫌疑，不是证明：一行可以在 `unnamed` 里其实没跑偏。
+
+rev 4419 实测：`rows 78 · aligned 2 · drift 3 · no-root 2 · unnamed 19 · silent 52`；
+`due 12 · unnamed 3 · silent 9`。due 集那 3 行全是 vault：`reczz28QOfrbeaIn`（巡检执行方式改造）、
+`reczz28QkmRdCFEv`（远程接入与现场环境准备）、`recvuOzY5dp9MR`（session-memory-curator）——都是
+「活干在脚本目录、格子写 vault」的同一形状。19 行全量里，12 行指向 `articleeditor-tmp`（同一个 tmp 检出），
+4 行指向 vault，其余 3 行分别指向 `sns-cce2` / `agent-cloud-harness` / `manuscript-writer`。
+
+读法：`unnamed` 的数目就是「仓库格是默认值」的行数上界，不是错行数；要变成错行，得先把仓名写进
+`下一步`，再看它是否落在格里——这一条留给下一轮。
+
 ## 与其它脚本的分工
 
 | 脚本 | 回答的问题 | 是否判行 |
 |---|---|---|
 | `repo-cell-audit.mjs` | 表级：`仓库路径` 每格是什么状态、人要做哪一步 | 否（只看格） |
-| `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里 | 是（只读两个格） |
+| `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里；连仓名都不写的行单列 | 是（读 `仓库路径` + 标题/`简要描述`/`下一步`） |
 | `policy-audit.mjs` | 历史：决策日志里都拒了什么、停跑行有哪些 | 否（读日志） |
 | `local-json-round.ts` | 当下：这一轮 due 行里，仓库事实占 `ignored` 多少 | 是（真跑 Gate） |
 | `rewrite-rehearsal.ts` | 假设：把 `下一步` 改写后，词表会不会读到 `repo-*`；列是否仍压过它 | 否（只看给定改写，不跑轮） |
