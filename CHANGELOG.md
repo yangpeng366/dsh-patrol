@@ -11,6 +11,19 @@
 
 ### Added
 
+- `scripts/scope-backfill.ts` + `tests/scope-backfill.spec.ts`：把「补写仓名」这条最便宜的修法当实验跑一遍——只读，
+  在内存里往 `下一步` 末尾拼一句 `（本行在本仓推进：<仓名|仓路径>）`，再用同一个 `readScope()` 读回来，
+  给出 before/after 判决。rev 4419（due 优先，3 行）实测：baseline `unnamed 3` → 补仓名 `silent 3` →
+  补仓路径 `silent 3`——**没有一行落到 `aligned`**。原因是这 3 行的格写 `D:\BaiduSyncdisk\Obsidian Vault\当前项目`，
+  `pathsIn()` 的 token 断在第一个空格，读回来是 `D:\BaiduSyncdisk\Obsidian`（不存在）→ 不算证据；
+  脚本用 `rootUnreadable` / `readable` 把这种「哑形式」记成事实而非失败。对照组（`articleeditor-tmp` 这类
+  无空格 root，off 行）补仓路径确实 3/3 落到 `aligned`，但那是自证：写进去的就是被检查的那个 cell，
+  且两种形式都产生不了 `drift`——回填能制造一致，不能纠正错格。另一条读数：行内已经写了仓内相对路径、
+  只是没有盘符的行（`reczz28QkmRdCFEv` 的 `02_项目推进/Get-RemoteAccessReadiness.ps1`），表内
+  `silent`/`unnamed` 里共 2 行——读相对路径不用改表。表级：`rows 78 · rooted 43 · root unreadable 4`。
+  测试 14 例；`node node_modules/vitest/vitest.mjs run` 347 passed（24 files）。读数记在
+  `docs/local-json-round.md`「2026-11-27」。
+
 - `scripts/scope-audit.ts` 的新一档 `unnamed`：`仓库路径` 解析出目录、`下一步` 一个存在的目录都没写时，
   再把目录名拿到行的自身文本（标题 + `简要描述` + `下一步`）里找一遍——找不到就说明「仓库格是默认值，
   不是声明」`reczz28QOfrbeaIn` 就是这一形状（格写 vault，散文只谈 patrol 脚本与 `[preflight]`）。

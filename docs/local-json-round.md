@@ -200,12 +200,54 @@ rev 4419 实测：`rows 78 · aligned 2 · drift 3 · no-root 2 · unnamed 19 ·
 读法：`unnamed` 的数目就是「仓库格是默认值」的行数上界，不是错行数；要变成错行，得先把仓名写进
 `下一步`，再看它是否落在格里——这一条留给下一轮。
 
+> 2026-11-27 补记：本节引的 `drift 3 · no-root 2 · unnamed 19 · silent 52` 在 rev `289` / `4419` 两份 dump 上都
+> 复现不出来，现码读数是 `aligned 2 · drift 1 · no-root 4 · unnamed 12 · silent 59`（due 集不变：`unnamed 3`）。以现码为准。
+
+## 2026-11-27（四）：回填演练——补写仓名到底买到了什么
+
+上一节留的问题是「把仓名写进 `下一步`，看它是否落到 `drift`/`aligned`」。本轮把它当实验跑：
+`scripts/scope-backfill.ts` 不改表，在内存里把两种句子拼到 `下一步` 末尾，再用同一个 `readScope()` 读回来。
+
+- **仓名形式** `（本行在本仓推进：当前项目）`：只把名字写进正文。
+- **仓路径形式** `（本行在本仓推进：D:\BaiduSyncdisk\Obsidian Vault\当前项目）`：把格里的绝对路径写进正文。
+
+rev 4419、due 优先取 3 行（`recvuOzY5dp9MR` / `reczz28QOfrbeaIn` / `reczz28QkmRdCFEv`，全是 vault 行）：
+
+| 形态 | aligned | drift | no-root | unnamed | silent |
+|---|---|---|---|---|---|
+| baseline | 0 | 0 | 0 | 3 | 0 |
+| + 仓名 | 0 | 0 | 0 | 0 | 3 |
+| + 仓路径 | 0 | 0 | 0 | 0 | 3 |
+
+两个结果都不是 `aligned`：
+
+1. **仓名形式只能到 `silent`。** 名字进了正文，但正文里仍然没有目录；`unnamed` → `silent` 只是从「没写仓名」
+   变成「写了仓名但没写目录」，两档在审计口径里都是**没证据**，对派工可复核性零收益。
+2. **仓路径形式在这 3 行上哑掉，原因是空格。** `pathsIn()` 的 token 断在第一个空格，`…\Obsidian Vault\当前项目`
+   读回来只剩 `D:\BaiduSyncdisk\Obsidian`（磁盘上没有）→ 落 `unreadable`，永不计证据。表内 `rootUnreadable` 4 行
+   （含全部 3 行 due，都是 `…\Obsidian Vault\当前项目`）**结构上到不了 `aligned`**，无论正文怎么写。
+   脚本用 `rootUnreadable` 与 `readable` 把这种「哑形式」记成事实，不报成失败。
+
+对照组说明另一半：off 行里 root 无空格的（`articleeditor-tmp`），仓路径形式 3/3 确实落到 `aligned`——
+但那是**自证**：句子写的就是被检查的那个 cell。两种形式都产生不了 `drift`，所以回填能制造「一致」，
+不能纠正错格；`drift` 只能来自行文本身指向了另一个存在的目录（如 `recvu7y1Za7YXp` 写 `D:\gitAll\auto-deploy`）。
+
+真正的收益在第四条读数上：**行内已经写了仓内相对路径、只是没有盘符**的行。`reczz28QkmRdCFEv` 的
+`下一步` 写着 `02_项目推进/Get-RemoteAccessReadiness.ps1`（该文件确在 vault root 下），审计只认 `X:\` 开头
+的 token 所以看不见。表内 `silent`/`unnamed` 里共 2 行属此类——读相对路径不用改表，改的是读者。
+表级：`rows 78 · rooted 43 · root unreadable 4 · silent-but-relative 2`。
+
+读法：不要再把「补写仓名」当修表动作排进下一轮；它对审计零收益。下一轮该动的是读取侧——要么让
+`pathsIn()` 能在空格上没有歧义地延伸（引号包裹 + 最长存在前缀），要么在 `readScope()` 里加一条相对路径回退，
+让已经写在行里的相对路径成为证据。
+
 ## 与其它脚本的分工
 
 | 脚本 | 回答的问题 | 是否判行 |
 |---|---|---|
 | `repo-cell-audit.mjs` | 表级：`仓库路径` 每格是什么状态、人要做哪一步 | 否（只看格） |
 | `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里；连仓名都不写的行单列 | 是（读 `仓库路径` + 标题/`简要描述`/`下一步`） |
+| `scope-backfill.ts` | 假设：把仓名/仓路径补写进 `下一步` 后，判决会落到哪一档 | 否（内存改写，不碰表） |
 | `policy-audit.mjs` | 历史：决策日志里都拒了什么、停跑行有哪些 | 否（读日志） |
 | `local-json-round.ts` | 当下：这一轮 due 行里，仓库事实占 `ignored` 多少 | 是（真跑 Gate） |
 | `rewrite-rehearsal.ts` | 假设：把 `下一步` 改写后，词表会不会读到 `repo-*`；列是否仍压过它 | 否（只看给定改写，不跑轮） |
