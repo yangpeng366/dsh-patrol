@@ -17,10 +17,13 @@
  *   - **named** — absolute paths written in `下一步` that exist on disk. A path that does not exist
  *     proves nothing about scope (it is usually prose noise), so it is reported apart and never
  *     counted as drift;
+ *   - **relative** — repo-relative paths written in `下一步` (`02_项目推进/x.ps1`) that exist under
+ *     one of the row's own roots; they count as in-repo evidence, which is what makes a row that
+ *     never spells a drive letter auditable at all;
  *   - **verdict** — `drift` when at least one named directory lies outside every root, `aligned`
- *     when all of them lie inside, `no-root` when the row names a directory but has no repo root to
- *     contain it, `unnamed` when it names no directory and never names its own repo either, `silent`
- *     when it names no directory at all.
+ *     when all of them lie inside (absolute or relative), `no-root` when the row names a directory
+ *     but has no repo root to contain it, `unnamed` when it names no directory and never names its
+ *     own repo either, `silent` when it names no directory at all.
  *
  * `silent` is the honest name for "the row does not say where it acts": on this table it is the
  * majority, and it is why the drift count is a lower bound, not a total. A row whose cell is wrong
@@ -44,6 +47,15 @@
  *   node scripts/scope-audit.ts --dump <path>      # explicit dump
  *   node scripts/scope-audit.ts --due              # only rows the scheduler polls (interval > 0)
  *   node scripts/scope-audit.ts --json             # machine-readable
+ *
+ * The reader has a second half, and it exists because the first one is silently blind to how rows are
+ * actually written. `PATH_TOKEN` needs a drive letter; a row that says `跑 pwsh -File
+ * 02_项目推进/Get-RemoteAccessReadiness.ps1` names a directory *inside* its repo and still lands in
+ * `silent`, because no `X:\` appears in the cell. `relativePathsIn()` reads those tokens instead, and
+ * `locateRelative()` anchors them to the row's own roots: a token counts only when it resolves to
+ * something that exists under a root and does not escape it. That is evidence already on the row —
+ * nobody has to edit the table — and it can only ever produce `aligned`, so it sharpens the silence
+ * without softening `drift`. Tokens that resolve under no root stay in `unresolvedRelative`, uncounted.
  *
  * Read-only: no table is written, no Ticket is opened, nothing on disk changes except the `statSync`
  * calls this reading is made of.
@@ -85,12 +97,19 @@ export interface ScopeReading {
   roots: string[]
   /** The Gate's own reason for the cell, e.g. `repo-exists-ok` / `repo-path-ambiguous`. */
   rootReason: string
-  /** Directories named in `下一步` that exist on disk. */
+  /** Directories named absolutely in `下一步` that exist on disk. */
   named: NamedDir[]
   /** Named directories outside every root; empty unless the verdict is `drift` / `no-root`. */
   outside: string[]
   /** Path tokens that are not on disk — prose noise or a typo, never counted as drift. */
   unreadable: string[]
+  /**
+   * Repo-relative paths in `下一步` (no drive letter) that exist under a root, e.g.
+   * `02_项目推进/Get-RemoteAccessReadiness.ps1`. Always inside — that is how they were anchored.
+   */
+  relative: NamedDir[]
+  /** Repo-relative tokens that exist under no root; prose noise, never counted. */
+  unresolvedRelative: string[]
   /** Basenames of the roots, normalised, that the text was actually searched for. */
   repoNames: string[]
   /** Whether any of `repoNames` occurs in the row's own text; true when there is nothing to search. */
@@ -122,24 +141,79 @@ export function pathsIn(text: string): string[] {
   return [...seen]
 }
 
+/** What is on disk at `candidate`. One helper, because both readers ask the same question. */
+function probePath(candidate: string): 'directory' | 'file' | 'missing' {
+  try {
+    const stat = statSync(candidate, { throwIfNoEntry: false })
+    if (stat === undefined) return 'missing'
+    return stat.isDirectory() ? 'directory' : 'file'
+  } catch {
+    return 'missing'
+  }
+}
+
 /** One token → the directory it touches, when that directory exists. */
 function locate(raw: string): { named?: NamedDir; unreadable?: string } {
-  const probe = (candidate: string): 'directory' | 'file' | 'missing' => {
-    try {
-      const stat = statSync(candidate, { throwIfNoEntry: false })
-      if (stat === undefined) return 'missing'
-      return stat.isDirectory() ? 'directory' : 'file'
-    } catch {
-      return 'missing'
-    }
-  }
-  const kind = probe(raw)
+  const kind = probePath(raw)
   if (kind === 'directory') return { named: { raw, path: resolve(raw), kind: 'directory' } }
   if (kind === 'file') {
     const parent = resolve(raw, '..')
-    if (probe(parent) === 'directory') return { named: { raw, path: parent, kind: 'parent-of-file' } }
+    if (probePath(parent) === 'directory') return { named: { raw, path: parent, kind: 'parent-of-file' } }
   }
   return { unreadable: raw }
+}
+
+/**
+ * A path token as prose writes one when it does not spell the drive: at least one separator, no drive
+ * letter, no scheme.
+ *
+ * `https://…` cannot match: `:` is outside the character class, so the token that follows a scheme is
+ * preceded by `/` and the lookbehind rejects it. The same lookbehind keeps a token from starting in
+ * the middle of an absolute path (`mpd\src\a.ts` is never read as the relative `mpd\src\a.ts`).
+ */
+const RELATIVE_TOKEN = /(?<![\w\\/:.-])(?:[\p{L}\p{N}_.@()-]+[\\/])+[\p{L}\p{N}_.@()-]+/gu
+
+/**
+ * Repo-relative path tokens in one cell, in reading order, deduplicated, punctuation trimmed.
+ *
+ * This is the reading `pathsIn()` cannot do: it deliberately requires a drive letter, so the sibling
+ * reader is where "`02_项目推进/x.ps1`" becomes a token. Whether it is *evidence* is not decided here —
+ * `locateRelative()` has to find it under the row's own root first.
+ */
+export function relativePathsIn(text: string): string[] {
+  const seen = new Set<string>()
+  for (const match of text.matchAll(RELATIVE_TOKEN)) {
+    let raw = match[0]
+    // Same trimming as `pathsIn()`: a sentence mark, a list separator, a `:line` reference.
+    raw = raw.replace(/[.。:：!！?？,，;；、]+$/u, '')
+    raw = raw.replace(/:\d+(?::\d+)?$/u, '')
+    raw = raw.replace(/[.。:：!！?？,，;；、]+$/u, '')
+    if (raw.length < 3) continue
+    seen.add(raw)
+  }
+  return [...seen]
+}
+
+/**
+ * A relative token, anchored to a root: the directory it touches, when that directory exists.
+ *
+ * Existence under a root is the whole filter, and the containment check is the other half: `..\..\x`
+ * is not a claim about this repo, so an escape is dropped rather than read as drift. A token that
+ * resolves under no root returns `undefined` — the caller keeps it as `unresolvedRelative`, a fact
+ * about the prose, never a count.
+ */
+export function locateRelative(raw: string, roots: readonly string[]): NamedDir | undefined {
+  for (const root of roots) {
+    const candidate = resolve(root, raw)
+    if (!contains(root, candidate)) continue
+    const kind = probePath(candidate)
+    if (kind === 'directory') return { raw, path: resolve(candidate), kind: 'directory' }
+    if (kind === 'file') {
+      const parent = resolve(candidate, '..')
+      if (probePath(parent) === 'directory') return { raw, path: parent, kind: 'parent-of-file' }
+    }
+  }
+  return undefined
 }
 
 /** Case-folded, punctuation-free form of text, so a name is searched for the way people write it. */
@@ -246,10 +320,20 @@ export function readScope(nextStep: string, repoPath: string, context = ''): Omi
     else if (located.unreadable !== undefined) unreadable.push(located.unreadable)
   }
   const outside = named.filter((entry) => !roots.some((root) => contains(root, entry.path))).map((entry) => entry.path)
+  // The second reading, only for tokens the first one could not see. It can add evidence, never
+  // remove it: a relative token only exists because a root contained it.
+  const relative: NamedDir[] = []
+  const unresolvedRelative: string[] = []
+  for (const raw of relativePathsIn(nextStep)) {
+    const located = locateRelative(raw, roots)
+    if (located !== undefined) relative.push(located)
+    else unresolvedRelative.push(raw)
+  }
   const names = repoNames(roots)
   const mentioned = namesRepo(names, `${context}\n${nextStep}`)
+  const proves = named.length > 0 || relative.length > 0
   const verdict: ScopeReading['verdict'] =
-    named.length > 0
+    proves
       ? roots.length === 0
         ? 'no-root'
         : outside.length === 0
@@ -258,7 +342,18 @@ export function readScope(nextStep: string, repoPath: string, context = ''): Omi
       : roots.length > 0 && !mentioned
         ? 'unnamed'
         : 'silent'
-  return { roots, rootReason: fact.reason, named, outside, unreadable, repoNames: names, mentioned, verdict }
+  return {
+    roots,
+    rootReason: fact.reason,
+    named,
+    outside,
+    unreadable,
+    relative,
+    unresolvedRelative,
+    repoNames: names,
+    mentioned,
+    verdict,
+  }
 }
 
 /** Every row of a dump, in table order. */
@@ -296,8 +391,12 @@ export function renderReport(dump: string, readings: readonly ScopeReading[], du
     `${label} ${total} · aligned ${counts.aligned} · drift ${counts.drift} · no-root ${counts['no-root']} · unnamed ${counts.unnamed} · silent ${counts.silent}`
   lines.push(line('rows', readings.length, counts))
   lines.push(line('due ', dueReadings.length, dueCounts))
+  const relativeRows = readings.filter((reading) => reading.relative.length > 0)
   lines.push('silent = no directory on disk, but the row does name its repo; the drift count is a floor, not a total')
   lines.push('unnamed = no directory on disk and the repo name never appears in the row text (reczz28QOfrbeaIn shape)')
+  lines.push(
+    `relative = ${relativeRows.length} rows name a repo-relative path that exists under their own root (02_项目推进/x.ps1) — evidence already in the row`,
+  )
   for (const verdict of ['drift', 'no-root'] as const) {
     const group = readings.filter((reading) => reading.verdict === verdict)
     lines.push('')
@@ -319,11 +418,33 @@ export function renderReport(dump: string, readings: readonly ScopeReading[], du
     const mark = due.has(reading.id) ? 'due' : 'off'
     lines.push(`  ${reading.id} [${mark}] ${reading.title} → ${reading.roots.join(' | ')} · never says ${reading.repoNames.join(' | ')}`)
   }
-  const noisy = readings.filter((reading) => reading.unreadable.length > 0)
+  // The new tier, kept visible: a row that reaches `aligned` on a relative token is answering with
+  // text someone already wrote, and the report should say which text rather than just count it.
   lines.push('')
-  lines.push(`--- path tokens that are not on disk (${noisy.reduce((sum, reading) => sum + reading.unreadable.length, 0)}, never counted) ---`)
+  lines.push(`--- in-repo relative evidence (${relativeRows.length}) ---`)
+  if (relativeRows.length === 0) lines.push('  (none)')
+  for (const reading of relativeRows) {
+    const mark = due.has(reading.id) ? 'due' : 'off'
+    lines.push(`  ${reading.id} [${mark}] ${reading.title} → ${reading.relative.map((entry) => entry.raw).join(' | ')}`)
+    if (reading.named.length === 0) lines.push('    only evidence: no absolute path in the row')
+  }
+  const noisy = readings.filter((reading) => reading.unreadable.length + reading.unresolvedRelative.length > 0)
+  const absoluteNoise = readings.reduce((sum, reading) => sum + reading.unreadable.length, 0)
+  const relativeNoise = readings.reduce((sum, reading) => sum + reading.unresolvedRelative.length, 0)
+  lines.push('')
+  lines.push(
+    `--- path tokens that are not on disk (${absoluteNoise} absolute · ${relativeNoise} relative, never counted) ---`,
+  )
   if (noisy.length === 0) lines.push('  (none)')
-  for (const reading of noisy) lines.push(`  ${reading.id}: ${reading.unreadable.join(' | ')}`)
+  for (const reading of noisy) {
+    // Relative candidates are prose until one resolves (`评估/立项` is a slash, not a path), so a
+    // bounded sample keeps the section readable while `--json` still carries the whole list.
+    const sample = reading.unresolvedRelative.slice(0, 3)
+    const tokens = [...reading.unreadable, ...sample.map((token) => `${token} (relative)`)]
+    const more = reading.unresolvedRelative.length - sample.length
+    if (more > 0) tokens.push(`+${more} more relative`)
+    lines.push(`  ${reading.id}: ${tokens.join(' | ')}`)
+  }
   return lines.join('\n')
 }
 

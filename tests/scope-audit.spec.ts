@@ -20,10 +20,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   auditRecords,
   contains,
+  locateRelative,
   namesRepo,
   parseArgs,
   pathsIn,
   readScope,
+  relativePathsIn,
   renderReport,
   repoNames,
   tally,
@@ -43,6 +45,23 @@ describe('pathsIn', () => {
 
   it('keeps one copy of a path written twice', () => {
     expect(pathsIn('D:\\gitAll\\mpd 与 D:\\gitAll\\mpd 是同一个仓')).toEqual(['D:\\gitAll\\mpd'])
+  })
+})
+
+describe('relativePathsIn', () => {
+  it('reads a path written without a drive letter and trims what follows it', () => {
+    expect(relativePathsIn('跑 pwsh -File 02_项目推进/Get-RemoteAccessReadiness.ps1 -ForceFullProbe')).toEqual([
+      '02_项目推进/Get-RemoteAccessReadiness.ps1',
+    ])
+    expect(relativePathsIn('见 docs/a.md:12。')).toEqual(['docs/a.md'])
+    expect(relativePathsIn('改 src\\core\\engine.ts 一处')).toEqual(['src\\core\\engine.ts'])
+  })
+
+  it('does not invent a token out of a URL or out of an absolute path', () => {
+    expect(relativePathsIn('https://moc.example.com/articleeditor/index.html')).toEqual([])
+    expect(relativePathsIn('ssh://git@ssh.github.com:443/org/repo.git')).toEqual([])
+    // The token inside `D:\\gitAll\\mpd\\src\\a.ts` is never re-read as the relative `mpd\\src\\a.ts`.
+    expect(relativePathsIn('改 D:\\gitAll\\mpd\\src\\a.ts')).toEqual([])
   })
 })
 
@@ -87,6 +106,37 @@ describe('repoNames', () => {
     expect(repoNames(['D:\\gitAll\\dsh-patrol'])).toEqual(['dsh-patrol'])
     expect(repoNames(['D:\\gitAll\\dsh-patrol\\', 'D:\\gitAll\\dsh-patrol'])).toEqual(['dsh-patrol'])
     expect(repoNames(['C:\\', 'D:\\a'])).toEqual([])
+  })
+})
+
+describe('locateRelative', () => {
+  let root: string
+  let repo: string
+  let other: string
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'scope-relative-'))
+    repo = join(root, 'repo')
+    other = join(root, 'other')
+    mkdirSync(repo)
+    mkdirSync(other)
+  })
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('anchors the token to the root it exists under, and to no other', () => {
+    mkdirSync(join(repo, 'scripts'))
+    writeFileSync(join(repo, 'scripts', 'scope-audit.ts'), 'x', 'utf8')
+    const located = locateRelative('scripts/scope-audit.ts', [repo])
+    expect(located?.path).toBe(join(repo, 'scripts'))
+    expect(located?.kind).toBe('parent-of-file')
+    expect(locateRelative('scripts/scope-audit.ts', [other])).toBeUndefined()
+  })
+
+  it('says nothing when there is no root to anchor to', () => {
+    expect(locateRelative('scripts/scope-audit.ts', [])).toBeUndefined()
   })
 })
 
@@ -174,6 +224,42 @@ describe('readScope', () => {
     expect(reading.verdict).toBe('unnamed')
   })
 
+  it('counts a repo-relative path that exists under the row root as evidence', () => {
+    mkdirSync(join(repo, '02_项目推进'), { recursive: true })
+    writeFileSync(join(repo, '02_项目推进', 'Get-RemoteAccessReadiness.ps1'), 'x', 'utf8')
+    const reading = readScope('跑 pwsh -File 02_项目推进/Get-RemoteAccessReadiness.ps1 -ForceFullProbe', repo)
+    expect(reading.verdict).toBe('aligned')
+    expect(reading.named).toEqual([])
+    expect(reading.relative.map((entry) => entry.raw)).toEqual(['02_项目推进/Get-RemoteAccessReadiness.ps1'])
+    expect(reading.relative[0]?.kind).toBe('parent-of-file')
+    expect(reading.unresolvedRelative).toEqual([])
+  })
+
+  it('records a relative path that exists under no root without counting it', () => {
+    const reading = readScope('跑 pwsh -File 02_项目推进/missing.ps1', repo, 'repo 的巡检脚本')
+    expect(reading.verdict).toBe('silent')
+    expect(reading.relative).toEqual([])
+    expect(reading.unresolvedRelative).toEqual(['02_项目推进/missing.ps1'])
+  })
+
+  it('drops a relative path that escapes the root instead of calling it drift', () => {
+    writeFileSync(join(other, 'run.ps1'), 'exit 0', 'utf8')
+    const reading = readScope('改 ../../other/run.ps1', repo, 'repo 的脚本')
+    expect(reading.verdict).toBe('silent')
+    expect(reading.relative).toEqual([])
+    expect(reading.outside).toEqual([])
+  })
+
+  it('keeps a real absolute drift a drift even when a relative path also exists', () => {
+    mkdirSync(join(repo, 'src'), { recursive: true })
+    writeFileSync(join(repo, 'src', 'a.ts'), 'x', 'utf8')
+    writeFileSync(join(other, 'run.ps1'), 'exit 0', 'utf8')
+    const reading = readScope(`改 src/a.ts 与 ${join(other, 'run.ps1')}`, repo)
+    expect(reading.verdict).toBe('drift')
+    expect(reading.outside).toEqual([other])
+    expect(reading.relative.map((entry) => entry.raw)).toEqual(['src/a.ts'])
+  })
+
   it('counts a file at the root itself as drift only when it is elsewhere', () => {
     const file = join(repo, 'notes.md')
     writeFileSync(file, 'x', 'utf8')
@@ -208,6 +294,7 @@ describe('report', () => {
       expect(report).toContain(`e [off] 巡检执行方式改造 → ${repo} · never says repo`)
       expect(report).toContain('silent = no directory on disk')
       expect(report).toContain('unnamed = no directory on disk and the repo name never appears')
+      expect(report).toContain('relative = 0 rows name a repo-relative path')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

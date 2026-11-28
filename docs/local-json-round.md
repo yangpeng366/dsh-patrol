@@ -241,12 +241,51 @@ rev 4419、due 优先取 3 行（`recvuOzY5dp9MR` / `reczz28QOfrbeaIn` / `reczz2
 `pathsIn()` 能在空格上没有歧义地延伸（引号包裹 + 最长存在前缀），要么在 `readScope()` 里加一条相对路径回退，
 让已经写在行里的相对路径成为证据。
 
+## 2026-11-28（五）：相对路径回退——不动表，动读者
+
+选的是上面那条的第二支：**在 `readScope()` 里加相对路径回退**。理由是不用改表、不用猜引号，而且这批证据
+本来就写在行里；空格那支只影响「把绝对路径补进正文」这种自证动作，优先级低一档。
+
+- `relativePathsIn(text)` 是 `pathsIn()` 的兄弟：`pathsIn()` 要求盘符，所以 `跑 pwsh -File
+  02_项目推进/Get-RemoteAccessReadiness.ps1` 对它是空气；新读者专门读「至少一个分隔符、没有盘符、没有 scheme」
+  的 token，`https://…` 与 `D:\…\mpd\src\a.ts` 内部的片段都进不来（后者被 lookbehind 挡在 token 起点之前）。
+- `locateRelative(raw, roots)` 负责把 token 钉到行自己的 root 上：只在**存在**、且**不逃出 root** 时算证据；
+  `..\..\other\x` 逃逸不算 drift，也不算证据。所以这条读者**只能产生 `aligned`，永远产生不了 `drift`**——
+  它把「没证据」变细，不会把「指错了」变糊。
+- 没被任何 root 接住的相对 token 进 `unresolvedRelative`：不计数，只在报告里限条展示（噪声明细在 `--json`）。
+
+rev 4419 实测（同一份 dump，前后各跑一次）：
+
+| 读数 | 回退前 | 回退后 |
+|---|---|---|
+| 全表 | `aligned 2 · drift 1 · no-root 4 · unnamed 12 · silent 59` | `aligned 4 · drift 1 · no-root 4 · unnamed 10 · silent 59` |
+| due 12 行 | `aligned 0 · unnamed 3 · silent 9` | `aligned 1 · unnamed 2 · silent 9` |
+
+移动的正是上一节点名的那 2 行，且都是「只有相对证据、正文里没有绝对路径」：
+
+- `reczz28QkmRdCFEv`（due，远程接入与现场环境准备）→ `02_项目推进/Get-RemoteAccessReadiness.ps1`；
+- `reczz28VAJ2lYf2L`（off，昭通日报-方正数字报大样接入）→ `docs/fangzheng-epaper-zhaotong-20261103.md`。
+
+`drift` 与 `no-root` 一个没动（`recvu7y1Za7YXp` 写 `D:\gitAll\auto-deploy`，仍是唯一的 drift），这符合
+设计：新读者只加证据。两次读数之间表没有被写一个字。
+
+顺带承认一处降级：被拒的相对 token 从 0 变成 162 条（`评估/立项`、`类型/数量` 这类散文斜杠，以及 dump 里
+`\n` 被当成分隔符的片段），全表不存在的 token 从 8 → 170。所以报告只逐行展示 3 条相对候选 + `+N more`，
+完整清单留给 `--json`；`unresolvedRelative` 与 `unreadable` 分开记，是因为前者是「读者看过了、没接住」，
+后者是「绝对路径在盘上不存在」。
+
+测试：`tests/scope-audit.spec.ts` 22 → 30（新增 `relativePathsIn` 2 例、`locateRelative` 2 例、`readScope`
+相对证据 4 例）；全仓 `355 passed（24 files）`，`tsc --noEmit` 零错。
+
+留给下一轮：`no-root 4` 与 `drift 1` 都与相对证据无关，读相对路径不会碰它们；批改它们的只能是 `仓库路径` 本身。
+而 `unnamed 10` 里剩下的行，得先在 `下一步` 写出一个**存在的**仓内路径——这也是「回填只能制造一致」那条结论的延续。
+
 ## 与其它脚本的分工
 
 | 脚本 | 回答的问题 | 是否判行 |
 |---|---|---|
 | `repo-cell-audit.mjs` | 表级：`仓库路径` 每格是什么状态、人要做哪一步 | 否（只看格） |
-| `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里；连仓名都不写的行单列 | 是（读 `仓库路径` + 标题/`简要描述`/`下一步`） |
+| `scope-audit.ts` | 行级：这行的 `下一步` 动的目录在不在它自己的仓里（绝对路径 + 仓内相对路径两种读法）；连仓名都不写的行单列 | 是（读 `仓库路径` + 标题/`简要描述`/`下一步`） |
 | `scope-backfill.ts` | 假设：把仓名/仓路径补写进 `下一步` 后，判决会落到哪一档 | 否（内存改写，不碰表） |
 | `policy-audit.mjs` | 历史：决策日志里都拒了什么、停跑行有哪些 | 否（读日志） |
 | `local-json-round.ts` | 当下：这一轮 due 行里，仓库事实占 `ignored` 多少 | 是（真跑 Gate） |

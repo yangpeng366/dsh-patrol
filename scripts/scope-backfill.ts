@@ -29,9 +29,11 @@
  *
  * The last column is the reading the drill suggests instead of editing rows: `relativeHints` are
  * paths the row *already* writes without a drive letter (`02_项目推进\Get-RemoteAccessReadiness.ps1`),
- * resolved under each root and kept only when they exist there. Those rows are `silent` because the
- * reader only looks for `X:\` tokens, not because they fail to say where they act — evidence that
- * is already on the row and costs nobody a table edit.
+ * resolved under each root and kept only when they exist there. Those rows were `silent` because the
+ * reader only looked for `X:\` tokens, not because they failed to say where they act — evidence that
+ * is already on the row and costs nobody a table edit. As of the relative-path fallback in
+ * `scope-audit.ts`, `readScope()` counts exactly this evidence, so the column is no longer a
+ * suggestion about a future reader: it says which rows moved, and their baseline is now `aligned`.
  *
  *   node scripts/scope-backfill.ts                     # 3 unnamed rows, newest dump
  *   node scripts/scope-backfill.ts --rows 8            # more rows
@@ -45,14 +47,14 @@
  * Exit codes: 0 the drill ran (a `silent` after backfill is an answer, not a failure); 2 usage or
  * unreadable input.
  */
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { normalizeItem } from '../src/source/provider.ts'
 import { recordsFromDump } from './local-json-round.ts'
 import { newestDump } from './repo-cell-audit.mjs'
-import { type ScopeReading, contains, pathsIn, readScope } from './scope-audit.ts'
+import { type ScopeReading, locateRelative, pathsIn, readScope, relativePathsIn } from './scope-audit.ts'
 
 /**
  * The two sentences a person can append, in the order they are worth trying.
@@ -96,24 +98,6 @@ export interface BackfillReading {
   forms: FormReading[]
 }
 
-/**
- * A path written the way prose writes one when it does not want to spell the drive: at least one
- * separator, no drive letter, no scheme.
- *
- * `https://…` cannot match: `:` is outside the character class, so the token that follows a scheme
- * is preceded by `/` and the lookbehind rejects it.
- */
-const RELATIVE_TOKEN = /(?<![\w\\/:.-])(?:[\p{L}\p{N}_.@()-]+[\\/])+[\p{L}\p{N}_.@()-]+/gu
-
-/** Whether `candidate` exists as a file or a directory. */
-function exists(candidate: string): boolean {
-  try {
-    return statSync(candidate, { throwIfNoEntry: false }) !== undefined
-  } catch {
-    return false
-  }
-}
-
 /** The last segment of a directory path — the name a person would write in prose. */
 export function folderOf(root: string): string {
   return root.split(/[\\/]+/).filter((part) => part !== '').pop() ?? ''
@@ -123,27 +107,13 @@ export function folderOf(root: string): string {
  * Paths the row already writes relatively, that exist under one of its roots.
  *
  * This is the drill's alternative to editing the row: the sentence `跑 pwsh -File 02_项目推进\Get-….ps1`
- * does say where the work lands, and the audit cannot see it only because the token has no drive
+ * does say where the work lands, and the audit used to miss it only because the token has no drive
  * letter. Existence under a root is the filter — prose noise costs a failed `statSync`, never a
- * count.
+ * count. The reader itself lives in `scope-audit.ts` now, because `readScope()` counts the same
+ * evidence; this function is the drill's own view of it, unchanged for the callers that name it.
  */
 export function relativeHints(nextStep: string, roots: readonly string[]): string[] {
-  const found: string[] = []
-  for (const match of nextStep.matchAll(RELATIVE_TOKEN)) {
-    const token = match[0].replace(/[.。:：!！?？,，;；、]+$/u, '')
-    if (token.length < 3) continue
-    if (found.includes(token)) continue
-    for (const root of roots) {
-      const candidate = resolve(root, token)
-      // `..\..\elsewhere` is not a claim about this repo, and an escape is not a hint.
-      if (!contains(root, candidate)) continue
-      if (exists(candidate)) {
-        found.push(token)
-        break
-      }
-    }
-  }
-  return found
+  return relativePathsIn(nextStep).filter((raw) => locateRelative(raw, roots) !== undefined)
 }
 
 /** The sentence appended for one form, on its own line so the row's own text stays readable. */
@@ -273,8 +243,8 @@ export interface TableReading {
   rooted: number
   /** Rooted rows whose own root `pathsIn()` cannot recover — `aligned` is structurally out of reach. */
   rootUnreadable: number
-  /** Rows that are `silent` / `unnamed` today but write an in-repo relative path. */
-  silentWithHints: number
+  /** Rows that name an in-repo path relatively — the evidence `readScope()` now counts. */
+  relativeEvidence: number
 }
 
 export function readTable(readings: readonly BackfillReading[]): TableReading {
@@ -282,9 +252,7 @@ export function readTable(readings: readonly BackfillReading[]): TableReading {
     rows: readings.length,
     rooted: readings.filter((reading) => reading.roots.length > 0).length,
     rootUnreadable: readings.filter((reading) => reading.rootUnreadable).length,
-    silentWithHints: readings.filter(
-      (reading) => (reading.baseline === 'silent' || reading.baseline === 'unnamed') && reading.relativeHints.length > 0,
-    ).length,
+    relativeEvidence: readings.filter((reading) => reading.relativeHints.length > 0).length,
   }
 }
 
@@ -329,7 +297,7 @@ export function renderReport(dump: string, drilled: readonly BackfillReading[], 
   }
   lines.push('')
   lines.push('--- table ---')
-  lines.push(`rows ${table.rows} · rooted ${table.rooted} · root unreadable ${table.rootUnreadable} · silent-but-relative ${table.silentWithHints}`)
+  lines.push(`rows ${table.rows} · rooted ${table.rooted} · root unreadable ${table.rootUnreadable} · relative evidence ${table.relativeEvidence}`)
   lines.push('backfill can only write what the cell already says: aligned after backfill is copy-editing, not scope')
   lines.push('drift never appears in either form — a form that cannot produce drift cannot correct a wrong cell')
   return lines.join('\n')

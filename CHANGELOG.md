@@ -11,6 +11,18 @@
 
 ### Added
 
+- `scripts/scope-audit.ts` 相对路径回退：`pathsIn()` 要求盘符，行内写成 `02_项目推进/Get-RemoteAccessReadiness.ps1`
+  的路径对它是空气——这 2 行因此长期停在 `silent`/`unnamed`。新增 `relativePathsIn()`（兄弟读者，读「至少一个
+  分隔符、无盘符、无 scheme」的 token，URL 与绝对路径内部片段都进不来）与 `locateRelative()`（把 token 钉到行
+  自己的 root 上，只在存在且不逃出 root 时算证据）。新读者只能产生 `aligned`，产生不了 `drift`；没接住的
+  token 进 `unresolvedRelative`，不计数（报告限条展示，`--json` 存全量）。rev 4419 同 dump 前后：
+  `aligned 2 → 4`、`unnamed 12 → 10`、`drift 1 / no-root 4 / silent 59` 不动；due 12 行 `unnamed 3 → 2`、
+  `aligned 0 → 1`。移动的是 `reczz28QkmRdCFEv`（→ `02_项目推进/Get-RemoteAccessReadiness.ps1`）与
+  `reczz28VAJ2lYf2L`（→ `docs/fangzheng-epaper-zhaotong-20261103.md`），两行都是「只有相对证据」。
+  `scripts/scope-backfill.ts` 改为复用同一读者（`relativeHints` 签名不变），`silent-but-relative` 计数改名
+  `relative evidence`——那些行不再是 silent。`tests/scope-audit.spec.ts` 22 → 30 passed；全仓 355 passed
+  （24 files），`tsc --noEmit` 零错。读数与读法：`docs/local-json-round.md`「2026-11-28（五）」。
+
 - `scripts/scope-backfill.ts` + `tests/scope-backfill.spec.ts`：把「补写仓名」这条最便宜的修法当实验跑一遍——只读，
   在内存里往 `下一步` 末尾拼一句 `（本行在本仓推进：<仓名|仓路径>）`，再用同一个 `readScope()` 读回来，
   给出 before/after 判决。rev 4419（due 优先，3 行）实测：baseline `unnamed 3` → 补仓名 `silent 3` →
