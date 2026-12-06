@@ -12,24 +12,81 @@ import { inspectRepoPath, type RepoExistsFact, type RepoInspectOptions } from '.
 import type { Trigger } from './core/model.ts'
 import type { DirectionItem } from './source/provider.ts'
 
+/**
+ * The row state a Trigger id is made of, in hashing order.
+ *
+ * One list, because two readers ask about it: `itemFingerprint()` turns it into the id, and
+ * `scripts/trigger-delta.ts` turns *the same list* into "which field changed" — a delta reader with
+ * its own copy of the fields would drift from the hash the first time a field was added.
+ */
+export const FINGERPRINT_FIELDS = [
+  'id',
+  'title',
+  'nextStep',
+  'currentStage',
+  'priority',
+  'authorization',
+  'collaboration',
+  'approval',
+  'pendingAction',
+  // `巡检间隔` is part of the row's state, not just its schedule: 停跑 → 恢复 has to produce a
+  // new Trigger, or the row that was refused as `schedule-stopped` could never be re-judged.
+  'intervalMin',
+  'repoPath',
+  'lastRun',
+  // The structured action kind is state too: writing `repo-code` into a row that read as 现场 must
+  // re-judge it, not be swallowed as a duplicate Trigger. Blank and absent hash the same, so a
+  // table without the column produces exactly the ids it produced before the column existed.
+  'actionType',
+  // Repo existence is state too (Policy v4): cloning `D:\gitAll\patrol-scaffold` after the row
+  // was refused as `repo-missing` must re-judge the row, and `receive()` dedupes by Trigger id.
+  // The parameter is explicit so `itemFingerprint()` stays a pure function of its arguments.
+  'repoState',
+] as const
+
+export type FingerprintField = (typeof FINGERPRINT_FIELDS)[number]
+
+/** One field of the id's material: the name a report can print, and the exact string that is hashed. */
+export interface FingerprintPart {
+  field: FingerprintField
+  value: string
+}
+
+/**
+ * The id's material, field by field.
+ *
+ * Values are already flattened to strings here (`null` → `''`, numbers through `String()`), so a
+ * reader can compare two rows field by field and still get the joint that produced the hash.
+ */
+export function fingerprintParts(
+  item: DirectionItem,
+  repoState: 'exists' | 'missing' | 'unknown' = 'unknown',
+): FingerprintPart[] {
+  const text = (value: string | null | undefined): string => value ?? ''
+  const byField: Record<FingerprintField, string> = {
+    id: text(item.id),
+    title: text(item.title),
+    nextStep: text(item.nextStep),
+    currentStage: text(item.currentStage),
+    priority: text(item.priority),
+    authorization: text(item.authorization),
+    collaboration: text(item.collaboration),
+    approval: text(item.approval),
+    pendingAction: text(item.pendingAction),
+    intervalMin: String(item.intervalMin),
+    repoPath: text(item.repoPath),
+    lastRun: text(item.lastRun),
+    actionType: text(item.actionType),
+    repoState,
+  }
+  return FINGERPRINT_FIELDS.map((field) => ({ field, value: byField[field] }))
+}
+
 /** Hashes the fields that make a row's work different. A row that did not change produces the same id. */
 export function itemFingerprint(item: DirectionItem, repoState: 'exists' | 'missing' | 'unknown' = 'unknown'): string {
-  const material = [
-    item.id, item.title, item.nextStep, item.currentStage, item.priority,
-    item.authorization, item.collaboration, item.approval, item.pendingAction,
-    // `巡检间隔` is part of the row's state, not just its schedule: 停跑 → 恢复 has to produce a
-    // new Trigger, or the row that was refused as `schedule-stopped` could never be re-judged.
-    item.intervalMin,
-    item.repoPath, item.lastRun ?? '',
-    // The structured action kind is state too: writing `repo-code` into a row that read as 现场 must
-    // re-judge it, not be swallowed as a duplicate Trigger. Blank and absent hash the same, so a
-    // table without the column produces exactly the ids it produced before the column existed.
-    item.actionType ?? '',
-    // Repo existence is state too (Policy v4): cloning `D:\gitAll\patrol-scaffold` after the row
-    // was refused as `repo-missing` must re-judge the row, and `receive()` dedupes by Trigger id.
-    // The parameter is explicit so `itemFingerprint()` stays a pure function of its arguments.
-    repoState,
-  ].join('\u0001')
+  const material = fingerprintParts(item, repoState)
+    .map((part) => part.value)
+    .join('\u0001')
   return createHash('sha1').update(material).digest('hex').slice(0, 16)
 }
 
