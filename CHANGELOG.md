@@ -216,6 +216,15 @@
 - README 的 Verification 段补上这条命令，并写清它验证什么、不验证什么。
 
 
+### Fixed
+
+- 真仓测试撞 5 秒默认超时，把发布闸门随机刷红：`tests/remote-facts.spec.ts` 与
+  `tests/repo-remote-audit.spec.ts` 的用例在临时目录里跑**真 git**（`init` → `config` → `commit` →
+  `push` → `fetch` → 设 upstream，十几次进程启动），vitest 默认每例 5 秒，机器一忙就超——失败与被测
+  代码无关，`node scripts/release-check.mjs` 会随机 FAIL。给这几例显式 30 秒预算
+  （`REAL_GIT_TIMEOUT_MS`），不去调全局 `testTimeout`（那会把别的用例的失败也一起拖长）。判据：
+  报错是 timeout 而非 assertion，即预算问题，不是逻辑问题。
+
 ## [0.1.0] - 2026-11-11
 
 首个可安装版本。Policy 版本为 `v3`，仓库白名单默认拒绝（fail-closed）。

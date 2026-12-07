@@ -122,6 +122,11 @@ describe('describeRemote', () => {
 
 describe('inspectRemote against a real repository', () => {
   let dir = ''
+  // These tests drive a real git repository: `init`, `config`, `commit`, `push`, `fetch` and a
+  // branch upstream — a dozen process spawns, each of them a few hundred milliseconds. Vitest's
+  // 5s default is not a budget for that on a busy Windows box, and the flake it produced turned
+  // the release gate red for reasons that had nothing to do with the code under test.
+  const REAL_GIT_TIMEOUT_MS = 30_000
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', dir, ...args], {
       encoding: 'utf8',
@@ -154,12 +159,12 @@ describe('inspectRemote against a real repository', () => {
     expect(fact.remote).toBe('origin')
     expect(fact.ahead).toBe(0)
     rmSync(bare, { recursive: true, force: true })
-  })
+  }, REAL_GIT_TIMEOUT_MS)
 
   it('reads a real tree with unpushed commits as remote-unpushed', () => {
     git('commit', '--allow-empty', '-m', 'second')
     const fact = inspectRemote(dir)
     expect(fact.state).toBe('remote-unpushed')
     expect(fact.ahead).toBe(1)
-  })
+  }, REAL_GIT_TIMEOUT_MS)
 })

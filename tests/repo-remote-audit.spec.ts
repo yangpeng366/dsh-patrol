@@ -81,6 +81,10 @@ describe('the script itself', () => {
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 
+  // Same as in `remote-facts.spec.ts`: a real repository means a dozen git spawns, which do not
+  // fit in vitest's 5s default on a loaded machine.
+  const REAL_GIT_TIMEOUT_MS = 30_000
+
   beforeAll(() => {
     root = mkdtempSync(join(tmpdir(), 'pi-remote-audit-'))
     repo = mkdtempSync(join(tmpdir(), 'pi-remote-repo-'))
@@ -108,7 +112,7 @@ describe('the script itself', () => {
       expect(result.status).toBe(0)
       expect(result.stdout).toContain('remote-ok')
       rmSync(bare, { recursive: true, force: true })
-    })
+    }, REAL_GIT_TIMEOUT_MS)
 
     it('flags a repo without a remote and exits 1 under --strict', () => {
       // A tree that never got a remote at all.
@@ -125,7 +129,7 @@ describe('the script itself', () => {
       expect(result.status).toBe(1)
       expect(result.stdout).toContain('remote-missing')
       rmSync(lonely, { recursive: true, force: true })
-    })
+    }, REAL_GIT_TIMEOUT_MS)
 
     it('prints JSON when asked, and refuses a missing dump with exit 2', () => {
       const dump = dumpOf([{ record_id: 'recA', 项目名: 'alpha', 仓库路径: repo }])
