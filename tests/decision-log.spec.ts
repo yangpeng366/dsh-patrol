@@ -146,7 +146,12 @@ describe('DecisionLog', () => {
 
     // The engine still reports its decisions; it just has no log to append them to.
     const seen: string[] = []
-    const engine = createEngine(config, { onDecision: (record) => { if (record.triggerId !== 'stopped-set') seen.push(record.verdict) } })
+    const engine = createEngine(config, {
+      onDecision: (record) => {
+        // The set-level markers of the stopped set and the drift set are bookkeeping, not verdicts.
+        if (record.triggerId !== 'stopped-set' && record.triggerId !== 'drift-set') seen.push(record.verdict)
+      },
+    })
     engine.receive(trigger('trg1'))
     const summary = await engine.runRound(new Date('2026-11-10T01:00:00.000Z'))
     expect(summary.observed).toBe(1)
@@ -165,7 +170,9 @@ describe('Engine + DecisionLog', () => {
 
     const summary = await engine.runRound(new Date('2026-11-10T01:00:00.000Z'))
     // Ignore the first round's set-level snapshot marker: this test is about per-trigger decisions.
-    const records = lines(log.path).map((line) => JSON.parse(line) as Record<string, unknown>).filter((record) => record['triggerId'] !== 'stopped-set')
+    const records = lines(log.path)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'drift-set')
 
     expect(records).toHaveLength(2)
     expect(records.map((record) => record['threadKey'])).toEqual(['patrol:rec1', 'patrol:rec1'])
@@ -191,7 +198,9 @@ describe('Engine + DecisionLog', () => {
     engine.receive(fromColumn)
 
     await engine.runRound(new Date('2026-11-10T01:00:00.000Z'))
-    const records = lines(log.path).map((line) => JSON.parse(line) as Record<string, unknown>).filter((record) => record['triggerId'] !== 'stopped-set')
+    const records = lines(log.path)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'drift-set')
     expect(records[0]!['actionSource']).toBe('column')
   })
 })

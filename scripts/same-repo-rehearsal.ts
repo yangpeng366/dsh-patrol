@@ -116,7 +116,11 @@ function makeEngine(options: { assessMs?: number } = {}) {
     },
     // The first round also writes a set-level stopped-set snapshot marker; the rehearsal counts
     // per-row Gate decisions, so leave that bookkeeping line out of `decisions`.
-    onDecision: (decision) => { if (decision.triggerId !== 'stopped-set') decisions.push(decision) },
+    // The two set-level markers (the stopped set and the drift set) are bookkeeping, not
+    // per-row Gate decisions, so they are left out of `decisions`.
+    onDecision: (decision) => {
+      if (decision.triggerId !== 'stopped-set' && decision.triggerId !== 'drift-set') decisions.push(decision)
+    },
   })
   return { engine, decisions, windows, dispatches }
 }

@@ -7,7 +7,8 @@
  */
 import { createHash } from 'node:crypto'
 import type { DirectionFacts } from './core/policy.ts'
-import { inspectAction, type ActionFacts } from './core/action-facts.ts'
+import { inspectAction, type ActionFacts, type ActionInput } from './core/action-facts.ts'
+import { detectActionDrift, type ActionDrift } from './core/action-drift.ts'
 import { inspectRepoPath, type RepoExistsFact, type RepoInspectOptions } from './core/repo-facts.ts'
 import type { Trigger } from './core/model.ts'
 import type { DirectionItem } from './source/provider.ts'
@@ -103,7 +104,17 @@ export function itemRepoFact(item: DirectionItem, options: RepoInspectOptions = 
  * or unreadable (§6.2 of the triage doc). Nothing here reads a file or calls a model.
  */
 export function itemActionFact(item: DirectionItem): ActionFacts {
-  return inspectAction({
+  return inspectAction(itemActionInput(item))
+}
+
+/**
+ * The row's action cells, in the shape the classifier reads.
+ *
+ * One place, so the Gate's reading and the drift check can never disagree about what a row says:
+ * both take the same seven cells. A second copy of this list would be a second vocabulary.
+ */
+export function itemActionInput(item: DirectionItem): ActionInput {
+  return {
     actionType: item.actionType,
     nextStep: item.nextStep,
     description: item.description,
@@ -111,7 +122,17 @@ export function itemActionFact(item: DirectionItem): ActionFacts {
     authorization: item.authorization,
     contribution: item.contribution,
     approval: item.approval,
-  })
+  }
+}
+
+/**
+ * Whether the row's `动作类型` column disagrees with the row's own cells.
+ *
+ * Reported, never repaired: only a person (or an agent a person authorised) changes that column.
+ * The reading itself lives in `src/core/action-drift.ts`.
+ */
+export function itemActionDrift(item: DirectionItem): ActionDrift | undefined {
+  return detectActionDrift(itemActionInput(item))
 }
 
 /** The row's shape as the Gate sees it. */

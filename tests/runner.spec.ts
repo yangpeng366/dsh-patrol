@@ -150,7 +150,7 @@ describe('PatrolRunner', () => {
     // The first round writes one set-level snapshot marker in addition to the per-row lines; keep
     // row-level and set-level assertions separate.
     const setLevel = all.filter((record) => record['triggerId'] === 'stopped-set')
-    const records = all.filter((record) => record['triggerId'] !== 'stopped-set')
+    const records = all.filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'drift-set')
     expect(setLevel).toHaveLength(1)
     expect(setLevel[0]).toMatchObject({ verdict: 'stopped', reason: 'schedule-stopped', stoppedEvent: 'snapshot', stoppedCount: 3 })
     // Visibility first: every stopped row has its own record, none was filtered out of the log.
@@ -169,8 +169,9 @@ describe('PatrolRunner', () => {
     // The first round wrote the full snapshot; the next unchanged round writes nothing.
     await runner.runOnce()
     const again = (await readFile(log.path, 'utf8')).split('\n').filter((line) => line !== '')
-    // The first round's marker stays in the file; an unchanged second round adds nothing.
-    expect(again).toHaveLength(4)
+    // The first round's markers stay in the file — the stopped set's and the drift set's — and an
+    // unchanged second round adds nothing.
+    expect(again).toHaveLength(5)
     expect(assessments).toBe(0)
   })
 })

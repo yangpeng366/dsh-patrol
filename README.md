@@ -103,6 +103,7 @@ minimal config and the uninstall steps are in [Install & configure](#install--co
 | `acceptMode` | `observe` | `off` / `observe` / `auto` |
 | `decisionLogPath` | — (off) | append-only JSONL of every decision; relative paths resolve against the process working directory |
 | `stoppedHeartbeatMs` | `43200000` (12h) | while the stopped set is unchanged, write one summary line this often; `snapshot` / `added` / `removed` lines are written immediately |
+| `driftHeartbeatMs` | `43200000` (12h) | while the action-column drift set is unchanged, write one summary line this often; `snapshot` / `added` / `removed` lines are written immediately |
 | `autonomousRepos` | `[]` | repo prefixes an unattended round may act inside; **empty refuses every row** (`repo-allowlist-unset`), and once set a row with no repo, an uncloned repo, or a repo outside every prefix is refused |
 | `allowAnyRepo` | `false` | explicit opt-in to the pre-v3 "any repo" rule, for tests and interactive callers only; never inferred from an empty `autonomousRepos` |
 | `roundIntervalMs` | `600000` | how often a round runs |
@@ -334,6 +335,56 @@ v4 meaning is unchanged: none of these lines went through the Gate, the Assessor
 The default heartbeat is **12 hours**, not 12 rounds: `roundIntervalMs` is configurable, so a
 round-based period would drift from two hours to several days. Override it with
 `stoppedHeartbeatMs` when a shorter freshness bound is needed.
+
+### Action-column drift (`drift`)
+
+The `动作类型` column is a structured fact: when the cell holds a kind, the Gate reads it and the
+word list does not get a vote. That is what makes the column worth having — and what makes a
+stale column invisible, because the row is then judged by a sentence the table no longer says.
+
+Every round reads each row twice, with the readers the Gate itself uses, and reports the rows
+where the two disagree:
+
+- the column reading: `readActionCell()` (`src/core/action-vocabulary.ts`);
+- the prose reading: `inspectAction({actionType: undefined, …})` (`src/core/action-facts.ts`) — the
+  word list, with the column treated as absent.
+
+Both readings must be legal and name different kinds. A column that was never written (`missing`)
+or holds something that is not a kind at all (`invalid`: `auto`, `待定`, a typo) is **not** drift:
+the four-state tally (`valid / normalized / missing / invalid`) owns those, and a typo must not
+hide inside a bigger number. A row whose prose the word list cannot read is not drift either —
+the list has no second opinion to disagree with.
+
+The direction says which edit is the fix: `column-looser` (the column lets through what the row's
+own cells forbid), `column-tighter` (the column blocks work the row allows), `column-other` (both
+sides are repo work, or both are not, but the kind is off).
+
+Drift is reported, never repaired: **no path in this plugin writes the `动作类型` column back.**
+Changing that column is a person's edit (or an agent a person authorised). The Gate's verdict is
+untouched — a drifted row is still judged by its column.
+
+The log shape is the stopped set's shape, so the audit replays one rule:
+
+```json
+{"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"drift-set","triggerId":"drift-set","evalId":"eval_drift_set","driftEvent":"snapshot","driftCount":20,"driftFingerprint":"<sha256>"}
+{"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"patrol:rec…","recordId":"rec…","intervalMin":0,"triggerId":"trg_rec…_<hash>","evalId":"eval_…","actionDrift":{"columnKind":"repo-code","proseKind":"field-ops","proseField":"下一步","proseEvidence":"…","direction":"column-looser"},"driftEvent":"snapshot","driftCount":20,"driftFingerprint":"<sha256>"}
+```
+
+`driftEvent` is `snapshot` / `added` / `removed` / `heartbeat`. The set-level marker
+(`triggerId=drift-set`) carries the aggregate and is never counted as a row; it is written even
+when the set is empty, so a restart can clear rows an earlier process left behind. The fingerprint
+is SHA-256 over rows sorted by `recordId`, each contributing `recordId` + `columnKind` +
+`proseKind` + `proseField` — it moves when a row stays in the set but its disagreement changes.
+
+`policy-audit` lists the drifted rows and the set's digest:
+
+```
+drift rows (the column disagrees with the row's own cells): 20
+  reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步  column-looser
+drift set: count=20 fingerprint=… lastEvent=snapshot heartbeatMatches=(n/a)
+```
+
+Read more: `docs/action-drift.md`.
 
 **How instant answerability survives convergence:** `policy-audit` replays the state machine in
 file order — `snapshot` resets the set, `added` / `removed` apply one row, `heartbeat` leaves it

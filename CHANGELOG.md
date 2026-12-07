@@ -11,6 +11,23 @@
 
 ### Added
 
+- 「动作类型」列的异常自检（只提不改列）：`src/core/action-drift.ts` 用同一对读法把每行再读一遍——列读法
+  `readActionCell()`（词表事实源）与词表读数 `inspectAction({actionType: undefined, …})`（把列当空读）——
+  两读皆合法而 kind 不同即为漂移。方向分三档：`column-looser`（列放行了词表说不能无人值守做的事）、
+  `column-tighter`（列挡住了本可自动推进的活）、`column-other`（kind 偏了）；读数来自全行，不只「下一步」，
+  故「用户批注」里没销掉的「等用户拍板」也会被点名。漂移以集合状态机写进决策日志（`verdict=drift`、
+  `reason=action-column-drift`；首轮 `snapshot`、其后 `added` / `removed`、不变则 12 小时 `heartbeat`；
+  集合级标记 `triggerId=drift-set` 不计作一行，空集合也写 count=0 的 snapshot 供重启清场），
+  `scripts/policy-audit.mjs` 增列漂移行与集合指纹。**只提不改列**：本仓任何路径都不回写「动作类型」，
+  改列只有人（或人授权的 agent）显式改那张表；判决也一行未动——漂移行照旧按列判。
+  实测（2026-11-29 方向表 dump，84 行）：列已填且合法 82、与词表一致 43、漂移 **20**、词表读不出 19、
+  列空 2、列值非法 0（82 = 43 + 19 + 20 对得上）；漂移按读数来源 `下一步` 18 / `用户批注` 2，按方向
+  `column-other` 13 / `column-tighter` 6 / `column-looser` 1；在跑 10、已停跑 10。最该看的一行仍是
+  `reczz28Z0KtPVs4e`（列 `repo-code`，词表 `field-ops`，读数来自「下一步」的现场导入）。
+  `scripts/local-json-round.ts` 增 `--log <path>`（本轮决策落 JSONL，追加写）与报告的漂移一节。
+  测试：全仓 393 passed（27 files），`tsc --noEmit` 零错，`node scripts/release-check.mjs` PASS。
+  读法、边界与数字：`docs/action-drift.md`。
+
 - `scripts/scope-audit.ts` 相对路径回退：`pathsIn()` 要求盘符，行内写成 `02_项目推进/Get-RemoteAccessReadiness.ps1`
   的路径对它是空气——这 2 行因此长期停在 `silent`/`unnamed`。新增 `relativePathsIn()`（兄弟读者，读「至少一个
   分隔符、无盘符、无 scheme」的 token，URL 与绝对路径内部片段都进不来）与 `locateRelative()`（把 token 钉到行
@@ -197,6 +214,7 @@
   通过时打印 `RESULT: PASS` 与一行 JSON（含 tarball SHA256、字节数、文件数），失败非零退出并指出
   具体检查项；临时目录无论成败都清理（`--keep-temp` 可保留）。不发布、不改 registry、不打 tag。
 - README 的 Verification 段补上这条命令，并写清它验证什么、不验证什么。
+
 
 ## [0.1.0] - 2026-11-11
 

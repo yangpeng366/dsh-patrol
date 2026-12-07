@@ -31,10 +31,12 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { newestDump, parseDump } from './repo-cell-audit.mjs'
-import { Engine, type DecisionRecord, type RoundSummary } from '../src/core/engine.ts'
+import { Engine, type DecisionRecord, type DriftRow, type RoundSummary } from '../src/core/engine.ts'
+import { DecisionLog } from '../src/core/decision-log.ts'
 import { DirectionPolicy } from '../src/core/policy.ts'
 import { inspectAction, type ActionKind, type ActionSource } from '../src/core/action-facts.ts'
-import { itemActionFact, itemIsDue, itemIsStopped, itemToTrigger } from '../src/mapping.ts'
+import type { Trigger } from '../src/core/model.ts'
+import { itemActionDrift, itemActionFact, itemIsDue, itemIsStopped, itemToTrigger } from '../src/mapping.ts'
 import { LocalJsonSource } from '../src/source/local-json.ts'
 import type { DirectionItem } from '../src/source/provider.ts'
 
@@ -114,6 +116,8 @@ export interface LocalJsonRoundArgs {
   tasksFile?: string
   dump?: string
   out?: string
+  /** Where this round's decisions are appended, as JSONL. Empty means "print only". */
+  log?: string
   repos: string[]
   anyRepo: boolean
   acceptMode: 'off' | 'observe' | 'auto'
@@ -329,11 +333,26 @@ export interface RoundCounts {
   notDue: number
 }
 
+/** One drifted row, named: what the column says, what the row's own cells say, and where they differ. */
+export interface DriftReportRow {
+  id: string
+  title: string
+  columnKind: ActionKind
+  proseKind: ActionKind
+  /** The cell the prose reading came from (`下一步`, `用户批注`, …). */
+  proseField: string
+  direction: string
+  /** Whether the row is due (巡检间隔 > 0): a stopped row drifts just as much as a running one. */
+  due: boolean
+}
+
 export interface RoundResult {
   summary: RoundSummary
   decisions: DecisionRecord[]
   /** The action-layer rows, named and classified — the half a human edits by prose. */
   actionRows: ActionLayerRow[]
+  /** Rows whose `动作类型` column disagrees with their own cells. Reported, never rewritten. */
+  driftRows: DriftReportRow[]
   counts: RoundCounts
 }
 
@@ -387,13 +406,44 @@ export async function runLocalJsonRound(options: {
   const now = options.now ?? new Date()
   const due = items.filter((item) => itemIsDue(item, now))
   const stopped = items.filter((item) => itemIsStopped(item))
-  for (const item of due) engine.receive(itemToTrigger(item, now.toISOString()))
-  const summary = await engine.runRound(now, { stopped: stopped.map((item) => itemToTrigger(item, now.toISOString())) })
+
+  // One Trigger per row, built once: the due rows are judged, the stopped ones are recorded, and
+  // the drifted ones are reported. The drift check reads every row — a stopped row's column
+  // drifts just as much as a running one's.
+  const triggers = new Map<string, Trigger>()
+  const triggerOf = (item: DirectionItem): Trigger => {
+    const existing = triggers.get(item.id)
+    if (existing) return existing
+    const trigger = itemToTrigger(item, now.toISOString())
+    triggers.set(item.id, trigger)
+    return trigger
+  }
+  for (const item of due) engine.receive(triggerOf(item))
+
+  const driftRows: DriftReportRow[] = []
+  const drift: DriftRow[] = []
+  for (const item of items) {
+    const fact = itemActionDrift(item)
+    if (!fact) continue
+    driftRows.push({
+      id: item.id,
+      title: item.title,
+      columnKind: fact.columnKind,
+      proseKind: fact.proseKind,
+      proseField: fact.proseField,
+      direction: fact.direction,
+      due: itemIsDue(item, now),
+    })
+    drift.push({ trigger: triggerOf(item), drift: fact })
+  }
+
+  const summary = await engine.runRound(now, { stopped: stopped.map((item) => triggerOf(item)), drift })
 
   return {
     summary,
     decisions,
     actionRows: actionLayerRows(items, decisions),
+    driftRows: driftRows.sort((a, b) => a.id.localeCompare(b.id)),
     counts: { rows: items.length, due: due.length, stopped: stopped.length, notDue: items.length - due.length - stopped.length },
   }
 }
@@ -409,6 +459,8 @@ export interface ReportInput {
   result: RoundResult
   tally: readonly { reason: string; count: number }[]
   share: RepoFactShare
+  /** Where this round's decisions were appended, when `--log` was given. */
+  log?: { path: string; written: number; failed: number }
 }
 
 /** The human report: what ran, what was held, and what the repo layer accounts for. */
@@ -431,6 +483,8 @@ export function renderReport(input: ReportInput): string {
     `evaluated=${summary.evaluated}  observed=${summary.observed}  ignored=${summary.ignored}  ` +
       `admitted=${summary.admitted}  unavailable=${summary.unavailable}  tickets=${summary.tickets.length}`,
   )
+  lines.push(`stopped=${summary.stopped}  action-column drift=${summary.drift}`)
+  if (input.log) lines.push(`decision log: ${input.log.path} (${input.log.written} written, ${input.log.failed} failed)`)
   lines.push('--- ignored, by reason ---')
   if (input.tally.length === 0) lines.push('  (nothing was ignored)')
   for (const { reason, count } of input.tally) lines.push(`  ${String(count).padStart(4)}  ${reason}`)
@@ -477,6 +531,17 @@ export function renderReport(input: ReportInput): string {
       lines.push(`  ${row.id.padEnd(16)} ${row.reason.padEnd(width)}  ${cell.padEnd(18)} ${note}`)
     }
   }
+  const driftRows = input.result.driftRows
+  if (driftRows.length > 0) {
+    lines.push('--- action column drift (the column disagrees with the row\'s own cells) ---')
+    lines.push(`drifted rows: ${driftRows.length} of ${input.result.counts.rows}  (reported, never rewritten)`)
+    for (const row of driftRows) {
+      lines.push(
+        `  ${row.id.padEnd(18)} column=${row.columnKind.padEnd(11)} prose=${row.proseKind.padEnd(11)} ` +
+          `from=${row.proseField.padEnd(6)} ${row.direction.padEnd(15)} ${row.due ? 'due' : 'off'}`,
+      )
+    }
+  }
   return lines.join('\n')
 }
 
@@ -508,6 +573,7 @@ export function parseArgs(argv: string[]): LocalJsonRoundArgs {
         break
       }
       case '--out': options.out = flagValue(argv, index, arg); index += 1; break
+      case '--log': options.log = flagValue(argv, index, arg); index += 1; break
       case '--repos': options.repos = flagValue(argv, index, arg).split(/[;,]/).map((repo) => repo.trim()).filter(Boolean); index += 1; break
       case '--policy': options.policyVersion = flagValue(argv, index, arg); index += 1; break
       case '--accept-mode': {
@@ -541,6 +607,8 @@ const USAGE = `usage: node scripts/local-json-round.ts (--tasks-file <items.json
   --dump [<path>]       a direction-table ndjson dump; omitted path means the newest under
                         .artifacts/direction. Converted to local-json first, then read as that source
   --out <path>          where the converted local-json lands (default ${DEFAULT_OUT_DIR}/<dump>.json)
+  --log <path>          append this round's decisions to a JSONL decision log (read by
+                        scripts/policy-audit.mjs); the log is appended to, never rewritten
   --repos <a;b>         the allowlist this round runs under (default: none, which refuses every row)
   --any-repo            diagnostic opt-in: turn the allowlist layer off, measure the repo fact alone
   --policy <version>    policy version to stamp on decisions (default v5-shadow)
@@ -596,6 +664,15 @@ async function main(argv: string[]): Promise<number> {
 
   const tally = reasonTally(result.decisions)
   const share = repoFactShare(tally)
+
+  // `--log` appends the round's decisions, so `scripts/policy-audit.mjs` can read the same
+  // history the plugin writes. Appended to, never rewritten: the log is a history.
+  let logStats: { path: string; written: number; failed: number } | undefined
+  if (options.log !== undefined) {
+    const log = new DecisionLog({ path: options.log })
+    for (const decision of result.decisions) log.append(decision)
+    logStats = log.stats()
+  }
   const input: ReportInput = {
     source,
     dump,
@@ -607,11 +684,12 @@ async function main(argv: string[]): Promise<number> {
     result,
     tally,
     share,
+    log: logStats,
   }
   if (options.json) {
     // `decisions` is the per-row half: a script that wants to act on the tally needs the row ids,
     // and recomputing the round to get them would judge every row twice.
-    console.log(JSON.stringify({ source, dump, multiSegment, policy: options.policyVersion, acceptMode: options.acceptMode, repos: options.repos, anyRepo: options.anyRepo, counts: result.counts, summary: result.summary, tally, share, actionRows: result.actionRows, decisions: result.decisions }, null, 2))
+    console.log(JSON.stringify({ source, dump, multiSegment, log: logStats ?? null, policy: options.policyVersion, acceptMode: options.acceptMode, repos: options.repos, anyRepo: options.anyRepo, counts: result.counts, summary: result.summary, tally, share, actionRows: result.actionRows, driftRows: result.driftRows, decisions: result.decisions }, null, 2))
     return 0
   }
   console.log(renderReport(input))

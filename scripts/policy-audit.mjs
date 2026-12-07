@@ -17,7 +17,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** Verdict order used for the summary, so two runs on the same file print the same thing. */
-const VERDICT_ORDER = ['admitted', 'observed', 'stopped', 'ignored', 'unavailable']
+const VERDICT_ORDER = ['admitted', 'observed', 'stopped', 'drift', 'ignored', 'unavailable']
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -41,6 +41,35 @@ function stoppedRowKey(record) {
   return null
 }
 
+const DRIFT_EVENTS = new Set(['snapshot', 'added', 'removed', 'heartbeat'])
+
+function driftEventOf(record) {
+  return typeof record.driftEvent === 'string' && DRIFT_EVENTS.has(record.driftEvent) ? record.driftEvent : null
+}
+
+/** The row key of a drift line: the record id, or the thread key when there is none. */
+function driftRowKey(record) {
+  if (typeof record.recordId === 'string' && record.recordId !== '') return record.recordId
+  if (typeof record.threadKey === 'string' && record.threadKey !== '') return record.threadKey
+  return null
+}
+
+/**
+ * The digest the engine writes for the drift set: rows sorted, each
+ * `key\0columnKind\0proseKind\0proseField`, joined by newlines.
+ *
+ * The same rule as `driftFingerprintOf()` in `src/core/action-drift.ts`; the two are pinned
+ * against each other by `tests/action-drift.spec.ts`, so the audit cannot digest a set the engine
+ * would digest differently.
+ */
+function driftFingerprintOf(rows) {
+  const material = [...rows.entries()]
+    .map(([key, entry]) => `${key}\u0000${entry.columnKind ?? ''}\u0000${entry.proseKind ?? ''}\u0000${entry.proseField ?? ''}`)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .join('\n')
+  return createHash('sha256').update(material).digest('hex')
+}
+
 function stoppedFingerprintOf(rows) {
   const material = [...rows.entries()]
     .map(([key, entry]) => `${key}\u0000${entry.intervalMin ?? ''}`)
@@ -53,7 +82,7 @@ function stoppedFingerprintOf(rows) {
  * Summarises JSONL text.
  *
  * @param {string} text - File contents, with or without a leading UTF-8 BOM.
- * @returns {{total:number, blankLines:number, badLines:{line:number,error:string,text:string}[], verdicts:Record<string,number>, reasons:Record<string,number>, wouldAccept:object[], stopped:object[], stoppedState:object}}
+ * @returns {{total:number, blankLines:number, badLines:{line:number,error:string,text:string}[], verdicts:Record<string,number>, reasons:Record<string,number>, wouldAccept:object[], stopped:object[], stoppedState:object, drift:object[], driftState:object}}
  */
 export function auditText(text) {
   // A BOM is what a Windows editor adds; strip it instead of reporting line 1 as corrupt.
@@ -96,6 +125,14 @@ export function auditText(text) {
   // the earliest value seen for each row within this same log. This map survives the per-round
   // clear of `stoppedRows`; only a real `removed` or a fresh `added` ends one stop interval.
   const earliestSince = new Map()
+  // The drift set is replayed the same way: `snapshot` opens a new round (and clears the rows
+  // that are no longer listed), `added` / `removed` apply one row, `heartbeat` proves the
+  // unchanged set is still fresh.
+  const driftRows = new Map()
+  let driftSnapshotRound = null
+  let lastDriftEvent = null
+  let lastDriftLine = null
+  let lastDriftHeartbeat = null
   let stoppedSnapshotRound = null
   let legacyStoppedRound = null
   let lastStoppedEvent = null
@@ -173,6 +210,47 @@ export function auditText(text) {
       lastStoppedLine = line
       if (event === 'heartbeat') lastStoppedHeartbeat = { line, ts: entry.ts, roundId: entry.roundId, count: record.stoppedCount ?? null, fingerprint: record.stoppedFingerprint ?? null }
     }
+    if (record.verdict === 'drift') {
+      const event = driftEventOf(record)
+      const key = driftRowKey(record)
+      // A set-level line (triggerId=drift-set) carries the aggregate, not a row: its `snapshot`
+      // still opens a new snapshot round (so an empty restart clears stale rows), but it is never
+      // counted as a drifted row.
+      const setLevel = record.triggerId === 'drift-set'
+      const detail = record.actionDrift && typeof record.actionDrift === 'object' ? record.actionDrift : null
+      const entry = {
+        line,
+        ts: record.ts ?? null,
+        roundId: record.roundId ?? null,
+        threadKey: record.threadKey ?? null,
+        recordId: record.recordId ?? null,
+        columnKind: detail?.columnKind ?? null,
+        proseKind: detail?.proseKind ?? null,
+        proseField: detail?.proseField ?? null,
+        direction: detail?.direction ?? null,
+        reason,
+        event,
+      }
+      if (event === 'snapshot') {
+        if (driftSnapshotRound !== (record.roundId ?? null)) {
+          driftRows.clear()
+          driftSnapshotRound = record.roundId ?? null
+        }
+        if (key && !setLevel) driftRows.set(key, entry)
+      } else if (event === 'removed') {
+        if (key) driftRows.delete(key)
+      } else if (event === 'added') {
+        if (key && !setLevel) driftRows.set(key, entry)
+      } else if (event === null && key && !setLevel) {
+        // A line without an event marker still names a drifted row.
+        driftRows.set(key, entry)
+      }
+      lastDriftEvent = event ?? 'legacy'
+      lastDriftLine = line
+      if (event === 'heartbeat') {
+        lastDriftHeartbeat = { line, ts: entry.ts, roundId: entry.roundId, count: record.driftCount ?? null, fingerprint: record.driftFingerprint ?? null }
+      }
+    }
     // `wouldAccept` is the object the Engine puts on a held-back accept. A bare `true` is
     // tolerated so a hand-written line still shows up in the list.
     const held = record.wouldAccept
@@ -219,7 +297,22 @@ export function auditText(text) {
     lastLine: lastStoppedLine,
     lastHeartbeat: lastStoppedHeartbeat,
   }
-  return { total: records.length, blankLines, badLines, verdicts, reasons, wouldAccept, stopped, stoppedState }
+  const drift = [...driftRows.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, entry]) => ({ key, ...entry }))
+  const driftFingerprint = driftFingerprintOf(driftRows)
+  const driftState = {
+    count: drift.length,
+    fingerprint: driftFingerprint,
+    // Only meaningful while the heartbeat is the newest drift event: a later delta moves the set.
+    heartbeatMatches: lastDriftEvent === 'heartbeat' && lastDriftHeartbeat?.fingerprint
+      ? driftFingerprint === lastDriftHeartbeat.fingerprint
+      : null,
+    lastEvent: lastDriftEvent,
+    lastLine: lastDriftLine,
+    lastHeartbeat: lastDriftHeartbeat,
+  }
+  return { total: records.length, blankLines, badLines, verdicts, reasons, wouldAccept, stopped, stoppedState, drift, driftState }
 }
 
 function orderedReasons(reasons) {
@@ -251,6 +344,12 @@ function formatHuman(file, summary) {
     out.push(`  #${entry.line} ${entry.ts ?? '(no ts)'} ${entry.recordId ?? '(no recordId)'} 巡检间隔=${entry.intervalMin === null ? '(absent)' : entry.intervalMin} 停跑自=${entry.stoppedSince ?? '(unknown)'} reason=${entry.reason}`)
   }
   out.push(`stopped set: count=${summary.stoppedState.count} fingerprint=${summary.stoppedState.fingerprint} lastEvent=${summary.stoppedState.lastEvent ?? '(none)'} heartbeatMatches=${summary.stoppedState.heartbeatMatches ?? '(n/a)'} orphanRemovals=${summary.stoppedState.orphanRemovals}`)
+  out.push('')
+  out.push(`drift rows (the column disagrees with the row's own cells): ${summary.drift.length}`)
+  for (const entry of summary.drift) {
+    out.push(`  #${entry.line} ${entry.ts ?? '(no ts)'} ${entry.recordId ?? '(no recordId)'}  column=${entry.columnKind ?? '?'}  prose=${entry.proseKind ?? '?'}  from=${entry.proseField ?? '?'}  ${entry.direction ?? ''}`)
+  }
+  out.push(`drift set: count=${summary.driftState.count} fingerprint=${summary.driftState.fingerprint} lastEvent=${summary.driftState.lastEvent ?? '(none)'} heartbeatMatches=${summary.driftState.heartbeatMatches ?? '(n/a)'}`)
   if (summary.badLines.length > 0) {
     out.push('')
     out.push('bad lines (skipped, audit continued):')

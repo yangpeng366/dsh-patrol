@@ -4,9 +4,10 @@
  * Read the rows, keep the due ones, turn each into a Trigger, let the Engine admit what the
  * Policy allows, dispatch what became a Ticket, and write the result back to the row.
  */
-import { Engine, type RoundSummary } from './core/engine.ts'
+import { Engine, type DriftRow, type RoundSummary } from './core/engine.ts'
 import type { Dispatcher } from './dispatch.ts'
-import { itemIsDue, itemIsStopped, itemToTrigger } from './mapping.ts'
+import type { Trigger } from './core/model.ts'
+import { itemActionDrift, itemIsDue, itemIsStopped, itemToTrigger } from './mapping.ts'
 import type { DirectionItem, SourceProvider } from './source/provider.ts'
 
 export interface RunnerOptions {
@@ -38,12 +39,29 @@ export class PatrolRunner {
     // sending it through the Gate to be refused once an hour.
     const stopped = items.filter((item) => itemIsStopped(item))
 
-    for (const item of due) {
-      this.options.engine.receive(itemToTrigger(item, now.toISOString()))
+    // One Trigger per row, built once: the due rows are judged, the stopped ones are recorded,
+    // and the drifted ones are reported. The drift check reads every row of the table — a
+    // stopped row's column drifts just as much as a running one's.
+    const triggers = new Map<string, Trigger>()
+    const triggerOf = (item: DirectionItem): Trigger => {
+      const existing = triggers.get(item.id)
+      if (existing) return existing
+      const trigger = itemToTrigger(item, now.toISOString())
+      triggers.set(item.id, trigger)
+      return trigger
     }
 
+    for (const item of due) {
+      this.options.engine.receive(triggerOf(item))
+    }
+
+    const drift: DriftRow[] = items
+      .map((item) => ({ trigger: triggerOf(item), drift: itemActionDrift(item) }))
+      .filter((row): row is DriftRow => row.drift !== undefined)
+
     const summary = await this.options.engine.runRound(now, {
-      stopped: stopped.map((item) => itemToTrigger(item, now.toISOString())),
+      stopped: stopped.map((item) => triggerOf(item)),
+      drift,
     })
 
     for (const ticketId of summary.tickets) {

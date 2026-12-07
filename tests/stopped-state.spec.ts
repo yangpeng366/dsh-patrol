@@ -35,7 +35,9 @@ function stoppedEngine(stoppedHeartbeatMs = 12 * 60 * 60 * 1000): { engine: Engi
 
 /** The first round writes one set-level snapshot marker in addition to the per-row lines. */
 const setLevel = (records: DecisionRecord[]): DecisionRecord[] => records.filter((record) => record.triggerId === 'stopped-set')
-const rowLevel = (records: DecisionRecord[]): DecisionRecord[] => records.filter((record) => record.triggerId !== 'stopped-set')
+// The drift set has a set-level marker of its own; neither family's marker is a row of the other.
+const rowLevel = (records: DecisionRecord[]): DecisionRecord[] =>
+  records.filter((record) => record.triggerId !== 'stopped-set' && record.triggerId !== 'drift-set')
 
 const T0 = new Date('2026-11-10T01:00:00.000Z')
 
@@ -96,7 +98,9 @@ describe('stopped-set decision log', () => {
     expect(summary.stopped).toBe(2)
     expect(setLevel(records)).toHaveLength(1)
     expect(rowLevel(records)).toHaveLength(2)
-    expect(records).toHaveLength(3)
+    // The drift set writes a marker of its own on the first round, so the file holds one more
+    // line than the stopped set alone would.
+    expect(records).toHaveLength(4)
   })
 
   it('writes one `added` line when a row enters the stopped set', async () => {
@@ -146,17 +150,17 @@ describe('stopped-set decision log', () => {
     const stopped = [stoppedTrigger('rec-a'), stoppedTrigger('rec-b')]
     await engine.runRound(T0, { stopped })
     await engine.runRound(new Date(T0.getTime() + 30 * 60 * 1000), { stopped })
-    expect(records).toHaveLength(3)  // 1 snapshot marker + 2 rows
+    expect(records).toHaveLength(4)  // 1 snapshot marker + 2 rows + the drift set's own marker
 
     await engine.runRound(new Date(T0.getTime() + 61 * 60 * 1000), { stopped })
-    expect(records).toHaveLength(4)
-    expect(records[3]).toMatchObject({
+    expect(records).toHaveLength(5)
+    expect(records[4]).toMatchObject({
       verdict: 'stopped',
       reason: 'schedule-stopped',
       stoppedEvent: 'heartbeat',
       stoppedCount: 2,
     })
-    expect(records[3]!.stoppedFingerprint).toBe(records[0]!.stoppedFingerprint)
+    expect(records[4]!.stoppedFingerprint).toBe(records[0]!.stoppedFingerprint)
     // The heartbeat is another set-level line, not a row.
     expect(rowLevel(records)).toHaveLength(2)
     expect(setLevel(records)).toHaveLength(2)
@@ -168,8 +172,8 @@ describe('stopped-set decision log', () => {
     await engine.runRound(T0, { stopped: [stoppedTrigger('rec-a'), stoppedTrigger('rec-b')] })
     await engine.runRound(later, { stopped: [stoppedTrigger('rec-a'), stoppedTrigger('rec-b')] })
 
-    expect(records).toHaveLength(4)
-    expect(records[3]!.stoppedEvent).toBe('heartbeat')
+    expect(records).toHaveLength(5)
+    expect(records[4]!.stoppedEvent).toBe('heartbeat')
     // The heartbeat names the set, not a row; the rows themselves still start at T0.
     const rows = rowLevel(records)
     expect(rows).toHaveLength(2)

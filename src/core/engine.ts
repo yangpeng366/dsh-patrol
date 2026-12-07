@@ -7,6 +7,7 @@
  */
 import type { AcceptMode, Assessor, Candidate } from './eval.ts'
 import type { ActionSource } from './action-facts.ts'
+import { driftFingerprintOf, type ActionDrift } from './action-drift.ts'
 import type { Assignment, Mandate, Strength, Thread, Ticket, TicketEndBy, Trigger, TriggerDisposition } from './model.ts'
 import type { Policy } from './policy.ts'
 import { itemScope } from '../mapping.ts'
@@ -15,8 +16,17 @@ import { createHash } from 'node:crypto'
 /** Why a `stopped` log line exists. Row identity fields stay the same for every event. */
 export type StoppedEvent = 'snapshot' | 'added' | 'removed' | 'heartbeat'
 
+/**
+ * Why a `drift` log line exists. The same shape as the stopped set: the first round writes the
+ * whole set, later rounds write only what entered or left it.
+ */
+export type DriftEvent = 'snapshot' | 'added' | 'removed' | 'heartbeat'
+
 /** Twelve hours: stable wall-clock freshness even when `roundIntervalMs` changes. */
 const DEFAULT_STOPPED_HEARTBEAT_MS = 12 * 60 * 60 * 1000
+
+/** The same period for the drift set: a stale column is a fact, but not one worth a line a minute. */
+const DEFAULT_DRIFT_HEARTBEAT_MS = 12 * 60 * 60 * 1000
 
 interface StoppedRowState {
   /** `recordId` when supplied; the thread key is the stable fallback. */
@@ -26,6 +36,16 @@ interface StoppedRowState {
   intervalMin?: number
   /** When this process first saw the row stopped; a restart rebases it to the snapshot time. */
   stoppedSince: string
+}
+
+/** One drifted row: its identity, its Trigger, and the disagreement between the two readings. */
+interface DriftRowState {
+  /** `recordId` when supplied; the thread key is the stable fallback. */
+  key: string
+  trigger: Trigger
+  recordId?: string
+  intervalMin?: number
+  drift: ActionDrift
 }
 
 /** Where a started Assignment goes. */
@@ -45,7 +65,7 @@ export interface DecisionRecord {
    * stopped (巡检间隔 0/空), so it never enters the Gate's assessment path. The record exists so
    * "which rows are stopped, and why did nothing run" stays answerable from the log.
    */
-  verdict: 'ignored' | 'unavailable' | 'admitted' | 'observed' | 'stopped'
+  verdict: 'ignored' | 'unavailable' | 'admitted' | 'observed' | 'stopped' | 'drift'
   reason: string
   /**
    * Where the action verdict came from: the `动作类型` column or the word list. Present whenever the
@@ -79,18 +99,44 @@ export interface DecisionRecord {
    * earlier value found for the same row in the same log.
    */
   stoppedSince?: string
+  /**
+   * A `drift` line is either a row-state event or the periodic set heartbeat, exactly like a
+   * `stopped` line. The verdict stays `drift`: a drifted column is not a verdict on the row, and
+   * the Gate's judgement of that row is a line of its own.
+   */
+  driftEvent?: DriftEvent
+  /** Number of rows in the drift set after this event. */
+  driftCount?: number
+  /** Stable digest of the sorted `recordId + columnKind + proseKind + proseField` set. */
+  driftFingerprint?: string
+  /** The disagreement itself, on a row-level line. */
+  actionDrift?: ActionDrift
   /** Present when the verdict was an accept that was held back for review. */
   wouldAccept?: { title: string; scope: string; rules: string[] }
   ticketId?: string
 }
 
 /** What one `runRound` was told about the rows it will not judge. */
+/** One row's drift, with the Trigger that carries the row's identity. */
+export interface DriftRow {
+  trigger: Trigger
+  drift: ActionDrift
+}
+
 export interface RoundInput {
   /**
    * Rows whose schedule is stopped (巡检间隔 0/空). Deliberately *not* received as pending
    * Triggers: they get a `stopped` record and a count, and never touch the Assessor.
    */
   stopped?: readonly Trigger[]
+  /**
+   * Rows whose `动作类型` column disagrees with the row's own cells.
+   *
+   * Reported, never acted on: the Gate still judges the row by the column, and these lines only
+   * name the rows a person has to look at. Every row of the table may appear here — a stopped
+   * row's column drifts just as much as a running one's.
+   */
+  drift?: readonly DriftRow[]
 }
 
 /** The result of one round. */
@@ -105,6 +151,8 @@ export interface RoundSummary {
   unavailable: number
   /** Rows whose schedule is stopped this round: visible, never assessed, never dispatched. */
   stopped: number
+  /** Rows whose `动作类型` column disagrees with their own cells. Reported, never acted on. */
+  drift: number
   tickets: string[]
 }
 
@@ -117,6 +165,8 @@ export interface EngineOptions {
   now?: () => Date
   /** How often an unchanged stopped set gets one heartbeat line. Defaults to 12 hours. */
   stoppedHeartbeatMs?: number
+  /** How often an unchanged drift set gets one heartbeat line. Defaults to 12 hours. */
+  driftHeartbeatMs?: number
   sink?: AssignmentSink
   onDecision?: (decision: DecisionRecord) => void
 }
@@ -131,10 +181,14 @@ export class Engine {
   private readonly acceptMode: AcceptMode
   private readonly now: () => Date
   private readonly stoppedHeartbeatMs: number
+  private readonly driftHeartbeatMs: number
   private readonly sink: AssignmentSink | undefined
   private stoppedRows = new Map<string, StoppedRowState>()
   private stoppedSnapshotDone = false
   private stoppedHeartbeatAt = 0
+  private driftRows = new Map<string, DriftRowState>()
+  private driftSnapshotDone = false
+  private driftHeartbeatAt = 0
   private readonly onDecision: ((decision: DecisionRecord) => void) | undefined
   /** Counts rounds, so two rounds inside the same millisecond still get distinct ids. */
   private rounds = 0
@@ -145,6 +199,7 @@ export class Engine {
     this.acceptMode = options.acceptMode ?? 'auto'
     this.now = options.now ?? (() => new Date())
     this.stoppedHeartbeatMs = options.stoppedHeartbeatMs ?? DEFAULT_STOPPED_HEARTBEAT_MS
+    this.driftHeartbeatMs = options.driftHeartbeatMs ?? DEFAULT_DRIFT_HEARTBEAT_MS
     this.sink = options.sink
     this.onDecision = options.onDecision
   }
@@ -196,8 +251,11 @@ export class Engine {
    */
   async runRound(now: Date = this.now(), input: RoundInput = {}): Promise<RoundSummary> {
     const roundId = this.nextRoundId(now)
-    const summary: RoundSummary = { roundId, evaluated: 0, admitted: 0, observed: 0, ignored: 0, unavailable: 0, stopped: 0, tickets: [] }
+    const summary: RoundSummary = { roundId, evaluated: 0, admitted: 0, observed: 0, ignored: 0, unavailable: 0, stopped: 0, drift: 0, tickets: [] }
     this.recordStoppedSet(now, roundId, input.stopped ?? [], summary)
+    // The drift set is recorded next and changes nothing: the Gate below still judges every row by
+    // its `动作类型` column. The drift lines exist so the disagreement is visible in the log.
+    this.recordDriftSet(now, roundId, input.drift ?? [], summary)
     for (const trigger of this.pending()) {
       // Another round may have judged this Trigger while this one awaited the Assessor. Its
       // disposition is the record then; judging it again would open a second line of work.
@@ -280,7 +338,9 @@ export class Engine {
     trigger: Trigger,
     roundId: string,
     evalId: string,
-    verdict: DecisionRecord['verdict'],
+    // `drift` is not a judgement of the row: the two set state machines emit it, so a Trigger's
+    // disposition never carries one.
+    verdict: Exclude<DecisionRecord['verdict'], 'drift'>,
     reason: string,
     summary: RoundSummary,
     extra?: { wouldAccept?: DecisionRecord['wouldAccept'] },
@@ -291,7 +351,9 @@ export class Engine {
     if (verdict === 'admitted') summary.admitted += 1
     else if (verdict === 'observed') summary.observed += 1
     else if (verdict === 'unavailable') summary.unavailable += 1
-    else summary.ignored += 1
+    else if (verdict === 'ignored') summary.ignored += 1
+    // `stopped` and `drift` never reach here: they are state events, not judgements, and the two
+    // set state machines emit them.
     this.onDecision?.({
       roundId, evalId, threadKey: trigger.threadKey, triggerId: trigger.id, verdict, reason,
       // The source marker is a property of the row, not of the verdict: a refused and an accepted
@@ -398,6 +460,99 @@ export class Engine {
     })
   }
 
+  /**
+   * Records the drift set as a small state machine, the same shape as the stopped set.
+   *
+   * The first round writes the whole set, later rounds write only the rows that entered or left
+   * it, and an unchanged set gets one heartbeat per period. Twenty drifted rows rewritten every
+   * round would be exactly the log noise this shape exists to avoid.
+   *
+   * Nothing here changes a verdict: a drifted column is still what the Gate reads, and the drift
+   * lines only say which rows a person has to look at.
+   */
+  private recordDriftSet(now: Date, roundId: string, rows: readonly DriftRow[], summary: RoundSummary): void {
+    const current = new Map<string, DriftRowState>()
+    for (const row of rows) {
+      const identity = this.rowOf(row.trigger)
+      const key = identity.recordId ?? row.trigger.threadKey
+      current.set(key, { key, trigger: row.trigger, drift: row.drift, ...identity })
+    }
+    const count = current.size
+    const fingerprint = driftFingerprintOf(current.values())
+    summary.drift = count
+
+    if (!this.driftSnapshotDone) {
+      this.driftSnapshotDone = true
+      // Even an empty set writes its marker: after a restart with no drift, the audit must still
+      // learn that the old rows are gone.
+      this.emitDriftHeartbeat(roundId, count, fingerprint, 'snapshot')
+      for (const row of sortedDriftRows(current.values())) this.emitDriftRow(row, 'snapshot', roundId, count, fingerprint)
+      this.driftRows = current
+      this.driftHeartbeatAt = now.getTime()
+      return
+    }
+
+    const added = sortedDriftRows([...current.values()].filter((row) => !this.driftRows.has(row.key)))
+    const removed = sortedDriftRows([...this.driftRows.values()].filter((row) => !current.has(row.key)))
+    this.driftRows = current
+    if (added.length > 0 || removed.length > 0) {
+      for (const row of added) this.emitDriftRow(row, 'added', roundId, count, fingerprint)
+      for (const row of removed) this.emitDriftRow(row, 'removed', roundId, count, fingerprint)
+      this.driftHeartbeatAt = now.getTime()
+      return
+    }
+
+    if (count > 0 && now.getTime() - this.driftHeartbeatAt >= this.driftHeartbeatMs) {
+      this.emitDriftHeartbeat(roundId, count, fingerprint)
+      this.driftHeartbeatAt = now.getTime()
+    }
+  }
+
+  /** One drifted row's line: the row, the disagreement, and the set's digest. */
+  private emitDriftRow(
+    row: DriftRowState,
+    event: Exclude<DriftEvent, 'heartbeat'>,
+    roundId: string,
+    count: number,
+    fingerprint: string,
+  ): void {
+    this.onDecision?.({
+      roundId,
+      evalId: evalIdOf(row.trigger.id),
+      threadKey: row.trigger.threadKey,
+      triggerId: row.trigger.id,
+      verdict: 'drift',
+      reason: 'action-column-drift',
+      // A drifted row is one whose column was read: the word list is the other half of the fact.
+      actionSource: actionSourceOf(row.trigger),
+      ...this.rowOf(row.trigger),
+      actionDrift: row.drift,
+      driftEvent: event,
+      driftCount: count,
+      driftFingerprint: fingerprint,
+    })
+  }
+
+  /** The set-level marker: the whole drift set in one line, never counted as a row. */
+  private emitDriftHeartbeat(
+    roundId: string,
+    count: number,
+    fingerprint: string,
+    event: 'heartbeat' | 'snapshot' = 'heartbeat',
+  ): void {
+    this.onDecision?.({
+      roundId,
+      evalId: 'eval_drift_set',
+      threadKey: 'drift-set',
+      triggerId: 'drift-set',
+      verdict: 'drift',
+      reason: 'action-column-drift',
+      driftEvent: event,
+      driftCount: count,
+      driftFingerprint: fingerprint,
+    })
+  }
+
   /** The row identity a decision carries: record id and the interval exactly as the source wrote it. */
   private rowOf(trigger: Trigger): { recordId?: string; intervalMin?: number } {
     const itemId = trigger.meta['itemId']
@@ -462,6 +617,11 @@ function actionSourceOf(trigger: Trigger): ActionSource | undefined {
 
 /** Stable order for log lines and the digest: row identity, never input order or wall-clock time. */
 function sortedStoppedRows(rows: Iterable<StoppedRowState>): StoppedRowState[] {
+  return [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+}
+
+/** Stable order for log lines and the digest: row identity, never input order or the clock. */
+function sortedDriftRows(rows: Iterable<DriftRowState>): DriftRowState[] {
   return [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
 }
 

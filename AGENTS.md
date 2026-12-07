@@ -25,6 +25,11 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 6. **决策可由模型给出，阈值留在代码。** 「谁可以起活」是纯代码的 Gate（白名单、间隔、动作类型都是
    结构化字段，不读 `下一步` 的自然语言）；「这活值不值得做」是模型的 Assessment，只看有界事实、
    从不看授权。`acceptMode` 默认 `observe`，阈值改动只改代码。
+7. **异常自检只提不改。** 「动作类型」列一旦过时，判决里看不见——列说了算，词表读数只进
+   `alternatives`。`src/core/action-drift.ts` 用同一对读法（列读法 `readActionCell()` vs 词表读数
+   `inspectAction({actionType: undefined})`）把每行再读一遍，两读皆合法而 kind 不同即为漂移，逐行写进
+   决策日志并点名（`verdict=drift`，集合状态机，与停跑集合同构）。**只提不改列**：本仓任何路径都不回写
+   「动作类型」，改列只有一条路——人（或人授权的 agent）显式改那张表。
 
 ## 3. 关键文件一览
 
@@ -32,6 +37,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | --- | --- |
 | `src/core/action-vocabulary.ts` | 词表事实源：九个取值、四态读法、写回校验、`verifyActionVocabulary()` 不变量 |
 | `src/core/action-facts.ts` | 从「动作类型」列或词表读出 kind + 证据 + 理由；每种 kind 的拒绝码 |
+| `src/core/action-drift.ts` | 「动作类型」列与词表读数的分歧：只提不改，方向（放行 / 挡住 / 偏了）与人要改的地方 |
 | `src/core/policy.ts` | Gate：版本化准入规则（纯代码，不调模型），拒绝理由即 reason |
 | `src/core/repo-facts.ts` | 把「仓库路径」单元格探成 `exists / kind / normalizedPath / reason` |
 | `src/core/engine.ts` | 一轮：收 Trigger → 过闸 → Assessment → 开票；开票前用当次集合重过闸 |
@@ -47,7 +53,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/dispatch.ts` | Dispatcher：`log` / `codex` / `dsh` |
 | `schemas/item.schema.json` | item 契约（只作说明，刻意不写 enum） |
 | `scripts/release-check.mjs` | 发布自检：三道门 + 打包内容 + 解包 CLI 自检 + 版本一致 |
-| `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped |
+| `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift |
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
@@ -170,6 +176,33 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 
 - 症状：重启后同一行 `停跑自` 变晚、停跑时长被算短；原因：`stoppedSince` 记本进程首见时刻，真实停跑不晚于它，故字段是上界、由此算的时长是下界，重启把它重基到较晚的快照时刻；对策：`scripts/policy-audit.mjs` 在同一份日志内对同一行保留更早的值（`earliestSince` 跨 snapshot 轮保留，只有 `removed` / `added` 才重置），不要拿清场后已丢失的 `stoppedRows` 去比。
 
+### 7.12 决策日志有两族集合标记，计数时别混
+
+- 症状：加了漂移自检后，既有的日志断言集体多出一条记录（`records` 长度 +1），而代码一行没动那条路。
+- 原因：引擎每进程首轮除停跑集的 `triggerId=stopped-set` 标记外，还写漂移集的 `triggerId=drift-set`
+  标记；两族标记都不是「一行」，各属一族，且空集合也写 count=0 的 snapshot（重启后审计要靠它清场，
+  同 §7.10）。
+- 对策：断言行级记录时按族过滤（`triggerId !== 'stopped-set' && triggerId !== 'drift-set'`），集合级
+  断言另按 `triggerId === '<set>'` 取；只数一族时，勿拿文件总行数当该族的行数。
+
+### 7.13 列值与词表读数不一致时，Gate 仍以列为准
+
+- 症状：某行 `动作类型` 写 `repo-code`，而「下一步」第一句就是「现场导入…」——行被当仓内代码活放行，
+  判决里却只有一句「列写死为 repo-code」，看不出列已过时。
+- 原因：`inspectAction()` 让列说了算，词表读数只进 `alternatives`（可审计，但不参与判决）；这是有意的
+  （列是人写的，词表只是散文的读法），代价是过时列不可见。
+- 对策：`src/core/action-drift.ts` 把两读并排读一遍，分歧写进决策日志（`verdict=drift`）。**别拿它改
+  判决**：漂移只报不改列，改列只有人（或人授权的 agent）显式改那张表。
+
+### 7.14 真仓测试撞 5 秒默认超时，把发布闸门随机刷红
+
+- 症状：`pnpm test` 偶发 1 例失败（`remote-facts` / `repo-remote-audit`），报
+  `Test timed out in 5000ms`；同一提交连跑数次又全绿，`node scripts/release-check.mjs` 随机 FAIL。
+- 原因：那几例在临时目录里跑**真 git**（`init` → `config` → `commit` → `push` → `fetch` →
+  设 upstream，十几次进程启动），vitest 默认每例 5 秒；机器一忙就超。失败与被测代码无关。
+- 对策：给真仓用例显式预算（本仓取 30 秒，`REAL_GIT_TIMEOUT_MS`），别去调全局 `testTimeout`——
+  那是把别的用例的失败也一起拖长。判据：报错是 timeout 而非 assertion，说明是预算问题，不是逻辑问题。
+
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后三条：
@@ -181,5 +214,6 @@ pnpm build
 node scripts/release-check.mjs
 node scripts/policy-triage-check.mjs --doc docs/policy-v4-triage.md
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261110.jsonl --json
+node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261206.jsonl   # 漂移 20 行落日志
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
 ```
