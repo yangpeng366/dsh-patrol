@@ -38,6 +38,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/core/action-vocabulary.ts` | 词表事实源：九个取值、四态读法、写回校验、`verifyActionVocabulary()` 不变量 |
 | `src/core/action-facts.ts` | 从「动作类型」列或词表读出 kind + 证据 + 理由；每种 kind 的拒绝码 |
 | `src/core/action-drift.ts` | 「动作类型」列与词表读数的分歧：只提不改，方向（放行 / 挡住 / 偏了）与人要改的地方 |
+| `src/core/drift-fix.ts` | 漂移该怎么改：两读在争「计划 / 现状 / 占位」哪一件，各自有该动的那一格；效果走 Gate 自己的准入规则量出来 |
 | `src/core/policy.ts` | Gate：版本化准入规则（纯代码，不调模型），拒绝理由即 reason |
 | `src/core/repo-facts.ts` | 把「仓库路径」单元格探成 `exists / kind / normalizedPath / reason` |
 | `src/core/engine.ts` | 一轮：收 Trigger → 过闸 → Assessment → 开票；开票前用当次集合重过闸 |
@@ -55,6 +56,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/release-check.mjs` | 发布自检：三道门 + 打包内容 + 解包 CLI 自检 + 版本一致 |
 | `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift |
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
+| `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；只读，不写表 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
 | `tests/` | 21 个文件 / 299 例，钉住闸门、词表、指纹、日志、审计 |
@@ -194,6 +196,7 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 - 对策：`src/core/action-drift.ts` 把两读并排读一遍，分歧写进决策日志（`verdict=drift`）。**别拿它改
   判决**：漂移只报不改列，改列只有人（或人授权的 agent）显式改那张表。
 
+
 ### 7.14 真仓测试撞 5 秒默认超时，把发布闸门随机刷红
 
 - 症状：`pnpm test` 偶发 1 例失败（`remote-facts` / `repo-remote-audit`），报
@@ -202,6 +205,21 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
   设 upstream，十几次进程启动），vitest 默认每例 5 秒；机器一忙就超。失败与被测代码无关。
 - 对策：给真仓用例显式预算（本仓取 30 秒，`REAL_GIT_TIMEOUT_MS`），别去调全局 `testTimeout`——
   那是把别的用例的失败也一起拖长。判据：报错是 timeout 而非 assertion，说明是预算问题，不是逻辑问题。
+
+### 7.15 漂移点了名，却答不出「改哪一格」
+
+- 症状：日志里点名了 20 行漂移，人去改表时还是不知道该动「动作类型」列还是动「下一步」——
+  两种改法都能消掉分歧，判决却可能相反（改列可能把一行从能跑变成被拒，改下一步可能什么也不变）；
+- 原因：漂移自检只答「两读不一致」，没答「两读在争什么」——列说的是「这活是什么」，词表读的是
+  「行自己说了什么」，两者答的不是同一个问题，分歧不必然是某一边的错；
+- 对策：`src/core/drift-fix.ts` 把分歧分成三类——`plan`（词表读的是「下一步」，争的是这一步的措辞
+  vs 行的性质）、`state`（词表读的是「用户批注 / 审批状态 / 授权边界」，争的是行现在卡在哪 vs 行的
+  性质）、`placeholder`（列写的是 `unclear`，那是占位不是判断）；每类给出该动的那一格与另一条路，
+  效果由 Gate 自己的准入规则（`refuseActionFact()`）量出来，不是推的。
+  **推荐是「改列」的场合居多，但有一条硬规矩**：推荐若是「人改写下一步」，其效果不可测，
+  一律记「?」，不许借另一条路的数字充数（`scripts/drift-fix-plan.ts` 逐行都这么写）。
+  另有一条实测坑：**动作层说会放行 ≠ 轮次会跑**——实测 5 行在动作层转为准入，轮次只多 observed 3 行，
+  差的 2 行被更前面的层挡住（`read-only-direction` / `schedule-stopped`）。
 
 ### 本地自测怎么跑（仓内真实命令）
 
@@ -215,5 +233,6 @@ node scripts/release-check.mjs
 node scripts/policy-triage-check.mjs --doc docs/policy-v4-triage.md
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261110.jsonl --json
 node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261206.jsonl   # 漂移 20 行落日志
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo   # 逐行给改法，并量各改法的 observed/ignored
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
 ```

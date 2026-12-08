@@ -35,6 +35,37 @@ export interface Policy {
   evalTimeoutMs: number
 }
 
+/**
+ * The action layer's refusal code for one action fact.
+ *
+ * Repo work may proceed; everything else is refused with its own reason. The verdict is read from
+ * `kind`, and a fact that claims a repo kind without any matched word is refused as
+ * `action-unclear`: a hand-built fact must not pass through its own label, the same rule
+ * `refuseUnprovenRepo()` applies to `reason: 'repo-exists-ok'`.
+ *
+ * The one exception is a fact from the structured `动作类型` column: it has no word list by design,
+ * so its evidence is the cell itself (`source: 'column'` + `field: '动作类型'` + the value). Without
+ * that exception a row someone wrote down as `repo-code` would be refused for not matching a word
+ * it was never read for — the column would be decoration.
+ *
+ * The exception proves itself rather than trusting the label: `evidence` is re-read through the
+ * vocabulary, so a fact that says `kind: 'repo-code'` while quoting a cell that names no kind
+ * (`auto`, a typo, an empty string) is an invalid value wearing a valid kind's clothes, and it is
+ * refused with `action-unclear` like any other unproven repo fact.
+ *
+ * A missing fact is refused too. The mapping fills it on every row, so its absence means the
+ * caller assembled the facts by hand and skipped the classifier — not that the work is in-repo.
+ *
+ * Exported so a rehearsal can ask "what would this layer say?" without keeping a second copy of
+ * the rule: the Gate below calls this very function.
+ */
+export function refuseActionFact(fact: ActionFacts | undefined): string | undefined {
+  if (!fact) return 'action-facts-unknown'
+  const fromColumn = fact.source === 'column' && fact.field === '动作类型' && normalizeActionKind(fact.evidence) === fact.kind
+  if (isRepoWork(fact.kind) && fact.matched.length === 0 && !fromColumn) return 'action-unclear'
+  return actionRefusal(fact.kind)
+}
+
 /** Direction-shaped inputs the Gate needs from a row-shaped source. */
 export interface DirectionFacts {
   /** `自主` / `需审批` / `只读` — the source's own authorization column. */
@@ -241,29 +272,11 @@ export class DirectionPolicy implements Policy {
   /**
    * The action layer: repo work may proceed, everything else is refused with its own reason.
    *
-   * The verdict is read from `kind`, and a fact that claims a repo kind without any matched word is
-   * refused as `action-unclear`: a hand-built fact must not pass through its own label, the same
-   * rule `refuseUnprovenRepo()` applies to `reason: 'repo-exists-ok'`.
-   *
-   * The one exception is a fact from the structured `动作类型` column: it has no word list by design,
-   * so its evidence is the cell itself (`source: 'column'` + `field: '动作类型'` + the value). Without
-   * that exception a row someone wrote down as `repo-code` would be refused for not matching a word
-   * it was never read for — the column would be decoration.
-   *
-   * The exception proves itself rather than trusting the label: `evidence` is re-read through the
-   * vocabulary, so a fact that says `kind: 'repo-code'` while quoting a cell that names no kind
-   * (`auto`, a typo, an empty string) is an invalid value wearing a valid kind's clothes, and it is
-   * refused with `action-unclear` like any other unproven repo fact.
-   *
-   * A missing fact is refused too. The mapping fills it on every row, so its absence means the
-   * caller assembled the facts by hand and skipped the classifier — not that the work is in-repo.
+   * The rule lives in `refuseActionFact()` above, so a rehearsal can ask what this layer would
+   * say without keeping a second copy of it.
    */
   private refuseAction(facts: DirectionFacts): string | undefined {
-    const fact = facts.actionFacts
-    if (!fact) return 'action-facts-unknown'
-    const fromColumn = fact.source === 'column' && fact.field === '动作类型' && normalizeActionKind(fact.evidence) === fact.kind
-    if (isRepoWork(fact.kind) && fact.matched.length === 0 && !fromColumn) return 'action-unclear'
-    return actionRefusal(fact.kind)
+    return refuseActionFact(facts.actionFacts)
   }
 
   /**

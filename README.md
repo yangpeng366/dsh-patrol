@@ -384,7 +384,26 @@ drift rows (the column disagrees with the row's own cells): 20
 drift set: count=20 fingerprint=… lastEvent=snapshot heartbeatMatches=(n/a)
 ```
 
-Read more: `docs/action-drift.md`.
+**Which cell to edit.** Naming the rows is only half of it, so `scripts/drift-fix-plan.ts` says what
+to change and what that change does. The two readings answer different questions — the column says
+what the work *is*, the word list says what the row's own cells ask for — so a disagreement is about
+the row's **plan** (`下一步`), about where the row **stands** (`用户批注` / `审批状态` / `授权边界`), or
+about a column nobody wrote (`unclear`). Each class has its own cell to edit, and every effect is
+measured through the Gate's own action rule, so "this fix changes what the row does" is read off the
+production code:
+
+```
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo
+```
+
+```
+id              column    prose     from   class        recommended edit    effect on the action layer
+reczz28Z0KtPVs4e repo-code field-ops 下一步 plan         动作类型 := field-ops admit → action-field-ops
+reczz28TAm3Gctb3 decision field-ops 下一步 plan         下一步（人改写）      action-needs-decision → ?（改写后才知）
+```
+
+It is read-only: every fix is applied to an in-memory copy of the row, the rounds run on temporary
+files, and the table is never written. Read more: `docs/action-drift.md`.
 
 **How instant answerability survives convergence:** `policy-audit` replays the state machine in
 file order — `snapshot` resets the set, `added` / `removed` apply one row, `heartbeat` leaves it
@@ -629,7 +648,7 @@ read by `tests/contract.spec.ts` and `tests/schema-parity.spec.ts`, never by `li
 only file read is `../skills/<name>/SKILL.md` (`lib/index.js:886`).
 - `scripts/` holds maintainer tools (`shadow-run.mjs`, `policy-audit.mjs`, `same-repo-rehearsal.ts`,
 `repo-cell-audit.mjs`, `repo-remote-audit.mjs`, `local-json-round.ts`, `rewrite-rehearsal.ts`,
-`scope-audit.ts`). A packaged install has no
+`scope-audit.ts`, `drift-fix-plan.ts`). A packaged install has no
 `scripts/` directory, so run them from a clone.
 
 ### 6. Uninstall

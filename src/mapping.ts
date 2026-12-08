@@ -7,7 +7,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { DirectionFacts } from './core/policy.ts'
-import { inspectAction, type ActionFacts, type ActionInput } from './core/action-facts.ts'
+import { inspectAction, type ActionFacts, type ActionField, type ActionInput } from './core/action-facts.ts'
 import { detectActionDrift, type ActionDrift } from './core/action-drift.ts'
 import { inspectRepoPath, type RepoExistsFact, type RepoInspectOptions } from './core/repo-facts.ts'
 import type { Trigger } from './core/model.ts'
@@ -133,6 +133,25 @@ export function itemActionInput(item: DirectionItem): ActionInput {
  */
 export function itemActionDrift(item: DirectionItem): ActionDrift | undefined {
   return detectActionDrift(itemActionInput(item))
+}
+
+/**
+ * The row with one cell replaced, by the table's own cell names.
+ *
+ * The rehearsal (`scripts/drift-fix-plan.ts`) applies a candidate fix to an in-memory copy of the
+ * row; this is the one place that knows which cell is which field of the row.
+ */
+export function itemWithCell(item: DirectionItem, field: ActionField, value: string): DirectionItem {
+  switch (field) {
+    case '动作类型': return { ...item, actionType: value === '' ? undefined : value }
+    case '下一步': return { ...item, nextStep: value }
+    case '简要描述': return { ...item, description: value }
+    case '用户批注': return { ...item, userNote: value }
+    case '授权边界': return { ...item, authorization: value }
+    case '贡献类型': return { ...item, contribution: value }
+    case '审批状态': return { ...item, approval: value }
+    default: return item
+  }
 }
 
 /** The row's shape as the Gate sees it. */

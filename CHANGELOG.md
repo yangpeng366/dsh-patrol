@@ -11,6 +11,23 @@
 
 ### Added
 
+- 漂移从「点名」推到「可执行」：`src/core/drift-fix.ts` 给出每一行该改哪一格、改完会怎样；
+  `scripts/drift-fix-plan.ts` 在内存里把每种改法各跑一轮。判据只有一条——**两读在争什么**：
+  `plan`（词表读的是「下一步」，争的是这一步的措辞 vs 行的性质）、`state`（词表读的是
+  「用户批注 / 审批状态 / 授权边界」，争的是行现在卡在哪 vs 行的性质）、`placeholder`（列写的是
+  `unclear`，占位不是判断）。每类给出该动的那一格与另一条路；效果由 Gate 自己的准入规则量出来，
+  不是推的——`src/core/policy.ts` 新增导出的 `refuseActionFact()`，Gate 内部改调它，故本仓没有
+  第二份准入判据。一条硬规矩：推荐若是「人改写下一步」，其效果不可测，一律记「?」，不许借另一条路
+  的数字充数。
+  实测（2026-12-08，同一份 2026-11-29 dump，84 行）：漂移 20 行按类 `plan` 15 · `state` 2 ·
+  `placeholder` 3；改列把漂移清零（20 → 0）且 observed 2 → 5；只改状态格几乎不动判决
+  （observed 2 → 2、漂移 20 → 18，因为 Gate 读的是列，销掉一条批注不改变「列说了算」）；
+  14 行可测行里 6 行准入与否翻转、6 行只换拒因、2 行怎么改都不动判决；另 2 行「动作层会放行、
+  轮次仍拒」（`read-only-direction` / `schedule-stopped`）——动作层说会放行 ≠ 轮次会跑。
+  只读：改法只作用于内存副本，轮次跑在临时文件上，表一个字节都不写。
+  测试：全仓 404 passed（28 files），`tsc --noEmit` 零错，`node scripts/release-check.mjs` PASS。
+  读法与数字：`docs/action-drift.md` §5。
+
 - 「动作类型」列的异常自检（只提不改列）：`src/core/action-drift.ts` 用同一对读法把每行再读一遍——列读法
   `readActionCell()`（词表事实源）与词表读数 `inspectAction({actionType: undefined, …})`（把列当空读）——
   两读皆合法而 kind 不同即为漂移。方向分三档：`column-looser`（列放行了词表说不能无人值守做的事）、
