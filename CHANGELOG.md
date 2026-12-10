@@ -20,6 +20,8 @@
   摘要跟着动会让集合看起来一直在变。
   实测（2026-12-11，同一份 2026-11-29 dump，84 行）：漂移 20 行照旧，日志逐行印出改法，
   `policy-audit` 的漂移一节直接给出「改 动作类型 := X（class）」；
+  另量了切 auto 的开关数：现表 admitted 3，改列后 admitted 5——即「改列」会把无人值守的开关数从 3
+  抬到 5；auto 下 `ticket-already-open` 会挡住指向同一仓的另一行（observe 下不开票，故不挡）；
   `pnpm typecheck` 零错、vitest 409 passed（28 files）、`node scripts/release-check.mjs` PASS。
 
 - 漂移从「点名」推到「可执行」：`src/core/drift-fix.ts` 给出每一行该改哪一格、改完会怎样；
