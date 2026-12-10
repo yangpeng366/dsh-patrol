@@ -11,6 +11,17 @@
 
 ### Added
 
+- 漂移修法进了决策日志：漂移行的日志带上 `actionFix`——该改哪一格、改成什么、为什么、另一条路，
+  故 `policy-audit` 读日志即得答案，不必回表（算修法的是手里有行各格的 `src/runner.ts`，
+  `src/core/drift-fix.ts` 的 `loggableFix()` 把它压成日志形状）。同时补上一个 `updated` 事件：
+  行留在漂移集合里而内容变了（行的各格每轮都被改写），旧状态机只记 `added` / `removed`，
+  会把首轮那个已经换掉的答案一直留着；现按每行内容摘要（分歧 + 推荐改法）写一行新的，审计回放时
+  `updated` 与 `added` 同义（取最新那行）。摘要**不含** `why` 文本——改个说法不是改答案，
+  摘要跟着动会让集合看起来一直在变。
+  实测（2026-12-11，同一份 2026-11-29 dump，84 行）：漂移 20 行照旧，日志逐行印出改法，
+  `policy-audit` 的漂移一节直接给出「改 动作类型 := X（class）」；
+  `pnpm typecheck` 零错、vitest 409 passed（28 files）、`node scripts/release-check.mjs` PASS。
+
 - 漂移从「点名」推到「可执行」：`src/core/drift-fix.ts` 给出每一行该改哪一格、改完会怎样；
   `scripts/drift-fix-plan.ts` 在内存里把每种改法各跑一轮。判据只有一条——**两读在争什么**：
   `plan`（词表读的是「下一步」，争的是这一步的措辞 vs 行的性质）、`state`（词表读的是

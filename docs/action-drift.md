@@ -43,18 +43,26 @@
 集合不变时按 `driftHeartbeatMs`（默认 12 小时）写一条 `heartbeat`。
 逐行判定不逐轮复记——20 行漂移每轮重写一遍就是把日志撑爆。
 
+多一个 `updated`：行留在集合里而内容变了（行的各格每轮都被改写，分歧与推荐改法都可能变），
+这时写一行新的，别让日志留着首轮那个已经换掉的答案。
+
 ```
 {"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"patrol:rec…",
  "triggerId":"trg_rec…_<hash>","evalId":"eval_…","recordId":"rec…","intervalMin":0,
  "actionDrift":{"columnKind":"repo-code","proseKind":"field-ops","proseField":"下一步","proseEvidence":"现场…"},
+ "actionFix":{"cls":"plan","target":"column","field":"动作类型","value":"field-ops","why":"…",
+   "alternative":{"target":"prose","field":"下一步","value":"","why":"…"}},
  "driftEvent":"snapshot","driftCount":20,"driftFingerprint":"<sha256>"}
 ```
 
 - 集合级标记：`triggerId=drift-set`，`driftEvent=snapshot|heartbeat`，带 `driftCount` / `driftFingerprint`；
   它**不计作一行**（与 `stopped-set` 同规矩）。空集合也写一条 count=0 的 snapshot 标记——
   重启后审计要靠它清场，否则旧行永远留在回放里。
-- 行级：`driftEvent=snapshot|added|removed`，带 `recordId` 与 `actionDrift`（列 kind、词表 kind、
+- 行级：`driftEvent=snapshot|added|removed|updated`，带 `recordId` 与 `actionDrift`（列 kind、词表 kind、
   读数来自哪个格、读数命中的原文）。
+- 行级另带 `actionFix`：**该改哪一格、改成什么、为什么，以及另一条路**（见 §5）。算修法的是手里有行
+  各格的那一方（`src/runner.ts`），故日志不必回表就能回答「这行该改哪儿」；`updated` 事件让这答案随行
+  的变化更新，而不是停在首轮。
 - `driftFingerprint` = 排序后 `recordId\0columnKind\0proseKind\0proseField` 的 sha256：
   集合成员不变但某一行的漂移内容变了，指纹也会动。
 
@@ -71,8 +79,8 @@ node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261206.jsonl
 
 ```
 drift rows (the column disagrees with the row's own cells): 20
-  reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步
-  recvv0TxKLm7gh  column=secret  prose=release  from=下一步
+  reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步  → 改 动作类型 := field-ops（plan）
+  recvv0TxKLm7gh  column=secret  prose=release  from=下一步  → 改 动作类型 := release（plan）
 ```
 
 `--json` 另给 `drift`（逐行）与 `driftState`（集合计数、指纹、心跳是否仍新鲜）。

@@ -403,7 +403,20 @@ reczz28TAm3Gctb3 decision field-ops 下一步 plan         下一步（人改写
 ```
 
 It is read-only: every fix is applied to an in-memory copy of the row, the rounds run on temporary
-files, and the table is never written. Read more: `docs/action-drift.md`.
+files, and the table is never written.
+
+**The log carries the answer, not only the disagreement.** A drifted row's line in the decision log
+names the cell to edit, what to write there, why, and the other way out (`actionFix`) — the log is
+read by people who do not have the table in front of them. A row that stays drifted while its own
+cells are rewritten gets an `updated` line, so the log never answers a question nobody asked any
+more:
+
+```
+drift rows (the column disagrees with the row's own cells): 20
+  reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步  → 改 动作类型 := field-ops（plan）
+```
+
+Read more: `docs/action-drift.md`.
 
 **How instant answerability survives convergence:** `policy-audit` replays the state machine in
 file order — `snapshot` resets the set, `added` / `removed` apply one row, `heartbeat` leaves it

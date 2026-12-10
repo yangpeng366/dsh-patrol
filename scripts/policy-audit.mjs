@@ -41,7 +41,7 @@ function stoppedRowKey(record) {
   return null
 }
 
-const DRIFT_EVENTS = new Set(['snapshot', 'added', 'removed', 'heartbeat'])
+const DRIFT_EVENTS = new Set(['snapshot', 'added', 'removed', 'updated', 'heartbeat'])
 
 function driftEventOf(record) {
   return typeof record.driftEvent === 'string' && DRIFT_EVENTS.has(record.driftEvent) ? record.driftEvent : null
@@ -218,6 +218,9 @@ export function auditText(text) {
       // counted as a drifted row.
       const setLevel = record.triggerId === 'drift-set'
       const detail = record.actionDrift && typeof record.actionDrift === 'object' ? record.actionDrift : null
+      // The recommended edit travels on the same line as the disagreement: the log is read by people
+      // who do not have the table in front of them, so the line has to say what to change.
+      const fixDetail = record.actionFix && typeof record.actionFix === 'object' ? record.actionFix : null
       const entry = {
         line,
         ts: record.ts ?? null,
@@ -228,6 +231,14 @@ export function auditText(text) {
         proseKind: detail?.proseKind ?? null,
         proseField: detail?.proseField ?? null,
         direction: detail?.direction ?? null,
+        fix: fixDetail
+          ? {
+              cls: fixDetail.cls ?? null,
+              target: fixDetail.target ?? null,
+              field: fixDetail.field ?? null,
+              value: fixDetail.value ?? null,
+            }
+          : null,
         reason,
         event,
       }
@@ -240,6 +251,9 @@ export function auditText(text) {
       } else if (event === 'removed') {
         if (key) driftRows.delete(key)
       } else if (event === 'added') {
+        if (key && !setLevel) driftRows.set(key, entry)
+      } else if (event === 'updated') {
+        // The row stayed drifted and changed its mind: the latest line is the current answer.
         if (key && !setLevel) driftRows.set(key, entry)
       } else if (event === null && key && !setLevel) {
         // A line without an event marker still names a drifted row.
@@ -347,7 +361,8 @@ function formatHuman(file, summary) {
   out.push('')
   out.push(`drift rows (the column disagrees with the row's own cells): ${summary.drift.length}`)
   for (const entry of summary.drift) {
-    out.push(`  #${entry.line} ${entry.ts ?? '(no ts)'} ${entry.recordId ?? '(no recordId)'}  column=${entry.columnKind ?? '?'}  prose=${entry.proseKind ?? '?'}  from=${entry.proseField ?? '?'}  ${entry.direction ?? ''}`)
+    const fix = entry.fix ? `  → 改 ${entry.fix.field ?? '?'} := ${entry.fix.value ?? '?'}（${entry.fix.cls ?? '?'}）` : ''
+    out.push(`  #${entry.line} ${entry.ts ?? '(no ts)'} ${entry.recordId ?? '(no recordId)'}  column=${entry.columnKind ?? '?'}  prose=${entry.proseKind ?? '?'}  from=${entry.proseField ?? '?'}  ${entry.direction ?? ''}${fix}`)
   }
   out.push(`drift set: count=${summary.driftState.count} fingerprint=${summary.driftState.fingerprint} lastEvent=${summary.driftState.lastEvent ?? '(none)'} heartbeatMatches=${summary.driftState.heartbeatMatches ?? '(n/a)'}`)
   if (summary.badLines.length > 0) {

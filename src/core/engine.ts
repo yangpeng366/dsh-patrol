@@ -8,6 +8,7 @@
 import type { AcceptMode, Assessor, Candidate } from './eval.ts'
 import type { ActionSource } from './action-facts.ts'
 import { driftFingerprintOf, type ActionDrift } from './action-drift.ts'
+import type { ActionFix } from './drift-fix.ts'
 import type { Assignment, Mandate, Strength, Thread, Ticket, TicketEndBy, Trigger, TriggerDisposition } from './model.ts'
 import type { Policy } from './policy.ts'
 import { itemScope } from '../mapping.ts'
@@ -19,8 +20,12 @@ export type StoppedEvent = 'snapshot' | 'added' | 'removed' | 'heartbeat'
 /**
  * Why a `drift` log line exists. The same shape as the stopped set: the first round writes the
  * whole set, later rounds write only what entered or left it.
+ *
+ * `updated` is the one the stopped set does not need: a drifted row's content can change while it
+ * stays drifted — the row's own cells are rewritten every round — and a log that keeps the first
+ * round's answer would be answering a question nobody asked any more.
  */
-export type DriftEvent = 'snapshot' | 'added' | 'removed' | 'heartbeat'
+export type DriftEvent = 'snapshot' | 'added' | 'removed' | 'updated' | 'heartbeat'
 
 /** Twelve hours: stable wall-clock freshness even when `roundIntervalMs` changes. */
 const DEFAULT_STOPPED_HEARTBEAT_MS = 12 * 60 * 60 * 1000
@@ -46,6 +51,10 @@ interface DriftRowState {
   recordId?: string
   intervalMin?: number
   drift: ActionDrift
+  /** Which cell to edit, when the caller worked the plan out. */
+  fix?: ActionFix
+  /** Digest of what this row's line says: the disagreement plus the recommended fix. */
+  digest: string
 }
 
 /** Where a started Assignment goes. */
@@ -111,6 +120,13 @@ export interface DecisionRecord {
   driftFingerprint?: string
   /** The disagreement itself, on a row-level line. */
   actionDrift?: ActionDrift
+  /**
+   * Which cell to edit, on a row-level line.
+   *
+   * The log is read by people who do not have the table in front of them, so a line that names a
+   * drifted row but not the edit leaves the reader to work it out again by hand.
+   */
+  actionFix?: ActionFix
   /** Present when the verdict was an accept that was held back for review. */
   wouldAccept?: { title: string; scope: string; rules: string[] }
   ticketId?: string
@@ -121,6 +137,13 @@ export interface DecisionRecord {
 export interface DriftRow {
   trigger: Trigger
   drift: ActionDrift
+  /**
+   * Which cell to edit, when the caller worked the plan out.
+   *
+   * The caller that has the row's cells is the one that can work it out (`src/runner.ts`), so the
+   * plan travels with the row: the log then carries the answer, not only the disagreement.
+   */
+  fix?: ActionFix
 }
 
 export interface RoundInput {
@@ -475,7 +498,14 @@ export class Engine {
     for (const row of rows) {
       const identity = this.rowOf(row.trigger)
       const key = identity.recordId ?? row.trigger.threadKey
-      current.set(key, { key, trigger: row.trigger, drift: row.drift, ...identity })
+      current.set(key, {
+        key,
+        trigger: row.trigger,
+        drift: row.drift,
+        fix: row.fix,
+        digest: driftRowDigest(key, row.drift, row.fix),
+        ...identity,
+      })
     }
     const count = current.size
     const fingerprint = driftFingerprintOf(current.values())
@@ -494,10 +524,21 @@ export class Engine {
 
     const added = sortedDriftRows([...current.values()].filter((row) => !this.driftRows.has(row.key)))
     const removed = sortedDriftRows([...this.driftRows.values()].filter((row) => !current.has(row.key)))
+    // A row can stay drifted and change its mind: the row's own cells are rewritten every round,
+    // so the disagreement — and the edit it asks for — can change while the row stays in the set.
+    // Those rows get one `updated` line, or the log keeps answering a question nobody asked any
+    // more (the row's cells moved on; the log did not).
+    const updated = sortedDriftRows(
+      [...current.values()].filter((row) => {
+        const previous = this.driftRows.get(row.key)
+        return previous !== undefined && previous.digest !== row.digest
+      }),
+    )
     this.driftRows = current
-    if (added.length > 0 || removed.length > 0) {
+    if (added.length > 0 || removed.length > 0 || updated.length > 0) {
       for (const row of added) this.emitDriftRow(row, 'added', roundId, count, fingerprint)
       for (const row of removed) this.emitDriftRow(row, 'removed', roundId, count, fingerprint)
+      for (const row of updated) this.emitDriftRow(row, 'updated', roundId, count, fingerprint)
       this.driftHeartbeatAt = now.getTime()
       return
     }
@@ -527,6 +568,7 @@ export class Engine {
       actionSource: actionSourceOf(row.trigger),
       ...this.rowOf(row.trigger),
       actionDrift: row.drift,
+      actionFix: row.fix,
       driftEvent: event,
       driftCount: count,
       driftFingerprint: fingerprint,
@@ -618,6 +660,26 @@ function actionSourceOf(trigger: Trigger): ActionSource | undefined {
 /** Stable order for log lines and the digest: row identity, never input order or wall-clock time. */
 function sortedStoppedRows(rows: Iterable<StoppedRowState>): StoppedRowState[] {
   return [...rows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+}
+
+/**
+ * Digest of what one drifted row's line says: the disagreement plus the recommended fix.
+ *
+ * The fix is part of it because the line's whole point is the answer. A row that stays drifted
+ * while its edit changes is a row whose answer changed, and the log has to say so.
+ *
+ * The `why` texts are deliberately left out: rewording an explanation is not a change of answer,
+ * and a digest that moved on every reword would make the set look changed when nothing did.
+ */
+function driftRowDigest(key: string, drift: ActionDrift, fix?: ActionFix): string {
+  const material = [
+    key,
+    drift.columnKind,
+    drift.proseKind,
+    drift.proseField,
+    fix ? `${fix.cls}\u0000${fix.target}\u0000${fix.field}\u0000${fix.value}` : '',
+  ].join('\u0000')
+  return createHash('sha256').update(material).digest('hex')
 }
 
 /** Stable order for log lines and the digest: row identity, never input order or the clock. */

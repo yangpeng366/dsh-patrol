@@ -38,7 +38,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/core/action-vocabulary.ts` | 词表事实源：九个取值、四态读法、写回校验、`verifyActionVocabulary()` 不变量 |
 | `src/core/action-facts.ts` | 从「动作类型」列或词表读出 kind + 证据 + 理由；每种 kind 的拒绝码 |
 | `src/core/action-drift.ts` | 「动作类型」列与词表读数的分歧：只提不改，方向（放行 / 挡住 / 偏了）与人要改的地方 |
-| `src/core/drift-fix.ts` | 漂移该怎么改：两读在争「计划 / 现状 / 占位」哪一件，各自有该动的那一格；效果走 Gate 自己的准入规则量出来 |
+| `src/core/drift-fix.ts` | 漂移该怎么改：两读在争「计划 / 现状 / 占位」哪一件，各自有该动的那一格；效果走 Gate 自己的准入规则量出来；修法随行写进决策日志（`actionFix`） |
 | `src/core/policy.ts` | Gate：版本化准入规则（纯代码，不调模型），拒绝理由即 reason |
 | `src/core/repo-facts.ts` | 把「仓库路径」单元格探成 `exists / kind / normalizedPath / reason` |
 | `src/core/engine.ts` | 一轮：收 Trigger → 过闸 → Assessment → 开票；开票前用当次集合重过闸 |
@@ -54,7 +54,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/dispatch.ts` | Dispatcher：`log` / `codex` / `dsh` |
 | `schemas/item.schema.json` | item 契约（只作说明，刻意不写 enum） |
 | `scripts/release-check.mjs` | 发布自检：三道门 + 打包内容 + 解包 CLI 自检 + 版本一致 |
-| `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift |
+| `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift；漂移行直接印出该改哪一格 |
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
 | `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；只读，不写表 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
@@ -221,6 +221,18 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
   另有一条实测坑：**动作层说会放行 ≠ 轮次会跑**——实测 5 行在动作层转为准入，轮次只多 observed 3 行，
   差的 2 行被更前面的层挡住（`read-only-direction` / `schedule-stopped`）。
 
+### 7.16 漂移集合的每行内容会变，只记「进出」会留下过时的答案
+
+- 症状：日志点名了 20 行漂移，但那一行的「改哪一格」是首轮算的；几轮之后行的「下一步」被改写，
+  词表读数与推荐改法都变了，日志却还是首轮那份——照日志改表，改的是一个早就换掉的答案；
+- 原因：漂移集合状态机只记进出（`snapshot` / `added` / `removed`）。行留在集合里而内容变了，
+  引擎什么都不写；集合指纹会动（它算的是分歧本身），但**指纹动了不等于逐行内容被刷新**；
+- 对策：每行再记一份内容摘要（分歧 + 推荐改法），行留在集合里而摘要变了就写一条 `updated`；
+  审计回放时 `updated` 与 `added` 同义（取最新那行）。摘要**不含** `why` 文本——改个说法不是改答案，
+  摘要跟着动会让集合看起来一直在变。
+- 另有一条：修法随行入日志（`actionFix`），因为日志是给人看的，而人手上未必有那张表；算修法的
+  是手里有行各格的那一方（`src/runner.ts`），故日志不必回表就能回答「这行该改哪儿」。
+
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后三条：
@@ -234,5 +246,7 @@ node scripts/policy-triage-check.mjs --doc docs/policy-v4-triage.md
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261110.jsonl --json
 node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261206.jsonl   # 漂移 20 行落日志
 node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo   # 逐行给改法，并量各改法的 observed/ignored
+node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261211.jsonl   # 日志里带修法
+node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261211.jsonl   # 漂移行直接印出「改哪一格」
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
 ```

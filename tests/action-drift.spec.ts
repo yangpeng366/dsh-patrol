@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { detectActionDrift, driftDirection, driftFingerprintOf, type ActionDrift } from '../src/core/action-drift.ts'
+import type { ActionFix } from '../src/core/drift-fix.ts'
 import { DecisionLog } from '../src/core/decision-log.ts'
 import { Engine, type DecisionRecord } from '../src/core/engine.ts'
 import type { ActionField, ActionKind } from '../src/core/action-facts.ts'
@@ -54,6 +55,19 @@ function rowTrigger(recordId: string, columnKind: ActionKind, intervalMin = 60):
       title: recordId,
       facts: { intervalMin, actionFacts: { kind: columnKind, source: 'column' } },
     },
+  }
+}
+
+/** The recommended edit, built by hand the way a plan carries it. */
+function fix(value: string, overrides: Partial<ActionFix> = {}): ActionFix {
+  return {
+    cls: 'plan',
+    target: 'column',
+    field: '动作类型',
+    value,
+    why: '示例理由',
+    alternative: { target: 'prose', field: '下一步', value: '', why: '示例另一条路' },
+    ...overrides,
   }
 }
 
@@ -238,6 +252,42 @@ describe('the drift set in the decision log', () => {
     expect(rows[2]).toMatchObject({ recordId: 'rec-b', driftEvent: 'removed', driftCount: 1 })
   })
 
+  it('carries the recommended edit on the line', async () => {
+    const { engine, records } = driftEngine()
+    await engine.runRound(T0, {
+      drift: [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops'), fix: fix('field-ops') }],
+    })
+
+    // The log is read by people who do not have the table in front of them: the line has to say
+    // which cell to edit, not only that the row drifted.
+    expect(rowLevel(records)[0]!.actionFix).toMatchObject({
+      cls: 'plan',
+      target: 'column',
+      field: '动作类型',
+      value: 'field-ops',
+    })
+  })
+
+  it('writes one `updated` line when a drifted row changes its mind', async () => {
+    const { engine, records } = driftEngine()
+    await engine.runRound(T0, {
+      drift: [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops'), fix: fix('field-ops') }],
+    })
+    // The row stays drifted, but the answer moved: the row's own cells were rewritten, so the
+    // disagreement is the same and the edit is not. A log that kept the first answer would be
+    // answering a question nobody asked any more.
+    await engine.runRound(new Date(T0.getTime() + 60 * 60 * 1000), {
+      drift: [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops'), fix: fix('下一步', { target: 'prose', field: '下一步' }) }],
+    })
+
+    const rows = rowLevel(records)
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toMatchObject({ recordId: 'rec-a', driftEvent: 'updated', driftCount: 1 })
+    expect(rows[1]!.actionFix).toMatchObject({ target: 'prose', field: '下一步' })
+    // The set itself did not change, so no set-level marker was written.
+    expect(setLevel(records)).toHaveLength(1)
+  })
+
   it('writes one heartbeat when the unchanged set reaches the period', async () => {
     const { engine, records } = driftEngine(60 * 60 * 1000)
     const rows = [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops') }]
@@ -334,6 +384,52 @@ describe('the audit of the drift set', () => {
     expect(expected).toMatch(/^[0-9a-f]{64}$/)
     expect(audit.driftState.fingerprint).toBe(expected)
     expect(records.filter((record) => record.verdict === 'drift')).toHaveLength(3)
+  })
+
+  it('replays an `updated` line: the latest answer is the current one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-patrol-drift-'))
+    const file = join(dir, 'decisions.jsonl')
+    const log = new DecisionLog({ path: file })
+    const loggingEngine = new Engine({
+      policy: new DirectionPolicy({ version: 'v4', allowAnyRepo: true }),
+      assessor: { assess: async () => ({ kind: 'ignore' as const, reason: 'held-for-test' }) },
+      onDecision: (record) => { log.append(record) },
+    })
+    await loggingEngine.runRound(T0, {
+      drift: [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops'), fix: fix('field-ops') }],
+    })
+    await loggingEngine.runRound(new Date(T0.getTime() + 60 * 60 * 1000), {
+      drift: [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops'), fix: fix('repo-doc') }],
+    })
+
+    const result = spawnSync(process.execPath, [auditScript, '--file', file, '--json'], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    const audit = JSON.parse(result.stdout) as {
+      drift: { key: string; fix: { cls: string; field: string; value: string } | null }[]
+      driftState: { count: number; lastEvent: string | null }
+    }
+
+    expect(audit.drift).toHaveLength(1)
+    expect(audit.drift[0]!.fix).toMatchObject({ cls: 'plan', field: '动作类型', value: 'repo-doc' })
+    expect(audit.driftState.lastEvent).toBe('updated')
+  })
+
+  it('prints the recommended edit, so the log answers without the table', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-patrol-drift-'))
+    const file = join(dir, 'decisions.jsonl')
+    const log = new DecisionLog({ path: file })
+    const loggingEngine = new Engine({
+      policy: new DirectionPolicy({ version: 'v4', allowAnyRepo: true }),
+      assessor: { assess: async () => ({ kind: 'ignore' as const, reason: 'held-for-test' }) },
+      onDecision: (record) => { log.append(record) },
+    })
+    await loggingEngine.runRound(T0, {
+      drift: [{ trigger: rowTrigger('rec-a', 'repo-code'), drift: drift('repo-code', 'field-ops'), fix: fix('field-ops') }],
+    })
+
+    const result = spawnSync(process.execPath, [auditScript, '--file', file], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('动作类型 := field-ops')
   })
 
   it('digests a set the same way when the row order changes', () => {

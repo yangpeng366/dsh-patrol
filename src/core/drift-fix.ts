@@ -90,6 +90,50 @@ export interface DriftFixPlan {
   alsoMatched: string[]
 }
 
+/**
+ * The plan in the shape the decision log carries.
+ *
+ * The log is the trail a human reads when the table is not in front of them, so it has to carry
+ * the *answer* — which cell, what to write, and what the other way out is — not only the
+ * disagreement that started the question.
+ */
+export interface ActionFix {
+  /** What the disagreement is about (`plan` / `state` / `placeholder`). */
+  cls: FixClass
+  /** Which kind of cell to edit. */
+  target: FixTarget
+  /** The cell to edit, by the table's own name. */
+  field: ActionField | ''
+  /** What to write there. */
+  value: string
+  /** Why this cell, and what it costs. */
+  why: string
+  /** The other way out. */
+  alternative: {
+    target: FixTarget
+    field: ActionField | ''
+    value: string
+    why: string
+  }
+}
+
+/** The plan as the decision log carries it: the recommended edit, flattened. */
+export function loggableFix(plan: DriftFixPlan): ActionFix {
+  return {
+    cls: plan.cls,
+    target: plan.step.target,
+    field: plan.step.field,
+    value: plan.step.value,
+    why: plan.step.why,
+    alternative: {
+      target: plan.alternative.target,
+      field: plan.alternative.field,
+      value: plan.alternative.value,
+      why: plan.alternative.why,
+    },
+  }
+}
+
 /** One row's plan plus the measured effects of both candidate edits. */
 export interface DriftFixAnalysis {
   drift: ActionDrift

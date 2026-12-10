@@ -7,7 +7,8 @@
 import { Engine, type DriftRow, type RoundSummary } from './core/engine.ts'
 import type { Dispatcher } from './dispatch.ts'
 import type { Trigger } from './core/model.ts'
-import { itemActionDrift, itemIsDue, itemIsStopped, itemToTrigger } from './mapping.ts'
+import { analyseDriftFix, loggableFix } from './core/drift-fix.ts'
+import { itemActionDrift, itemActionInput, itemIsDue, itemIsStopped, itemToTrigger } from './mapping.ts'
 import type { DirectionItem, SourceProvider } from './source/provider.ts'
 
 export interface RunnerOptions {
@@ -55,9 +56,17 @@ export class PatrolRunner {
       this.options.engine.receive(triggerOf(item))
     }
 
+    // The plan is worked out here, where the row's cells are: the caller that has the cells is the
+    // one that can say which cell to edit. The log then carries the answer, not only the
+    // disagreement that started the question.
     const drift: DriftRow[] = items
-      .map((item) => ({ trigger: triggerOf(item), drift: itemActionDrift(item) }))
-      .filter((row): row is DriftRow => row.drift !== undefined)
+      .map((item): DriftRow | undefined => {
+        const fact = itemActionDrift(item)
+        if (!fact) return undefined
+        const analysis = analyseDriftFix(itemActionInput(item), fact)
+        return { trigger: triggerOf(item), drift: fact, fix: loggableFix(analysis.plan) }
+      })
+      .filter((row): row is DriftRow => row !== undefined)
 
     const summary = await this.options.engine.runRound(now, {
       stopped: stopped.map((item) => triggerOf(item)),

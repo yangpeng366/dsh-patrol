@@ -15,6 +15,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import type { ActionDrift } from './action-drift.ts'
+import type { ActionFix } from './drift-fix.ts'
 import type { DecisionRecord } from './engine.ts'
 
 /** One line of the JSONL file. `DecisionRecord` plus the facts the file itself must carry. */
@@ -40,7 +41,7 @@ export interface DecisionLogEntry {
   stoppedFingerprint?: string
   /** First observation of this stopped row, ISO; absent on legacy stopped lines. */
   stoppedSince?: string
-  /** `snapshot` / `added` / `removed` / `heartbeat`; absent on lines written before the drift set existed. */
+  /** `snapshot` / `added` / `removed` / `updated` / `heartbeat`; absent on lines written before the drift set existed. */
   driftEvent?: DecisionRecord['driftEvent']
   /** Rows in the drift set after the event. */
   driftCount?: number
@@ -48,6 +49,8 @@ export interface DecisionLogEntry {
   driftFingerprint?: string
   /** The disagreement between the `动作类型` column and the row's own cells. */
   actionDrift?: ActionDrift
+  /** Which cell to edit, on a row-level line. */
+  actionFix?: ActionFix
   /** Present when the verdict was an accept held back for review (`observe` / `off`). */
   wouldAccept?: { title: string; scope: string; rules: string[] }
   triggerId: string
@@ -106,6 +109,7 @@ export function toDecisionLogEntry(decision: DecisionRecord, ts: Date): Decision
   if (decision.driftCount !== undefined) entry.driftCount = decision.driftCount
   if (decision.driftFingerprint) entry.driftFingerprint = decision.driftFingerprint
   if (decision.actionDrift) entry.actionDrift = decision.actionDrift
+  if (decision.actionFix) entry.actionFix = decision.actionFix
   if (decision.wouldAccept) entry.wouldAccept = decision.wouldAccept
   if (decision.ticketId) entry.ticketId = decision.ticketId
   return entry

@@ -16,7 +16,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { detectActionDrift } from '../src/core/action-drift.ts'
-import { analyseDriftFix, isStateField, stateCellValue, type DriftFixAnalysis } from '../src/core/drift-fix.ts'
+import { analyseDriftFix, isStateField, loggableFix, stateCellValue, type DriftFixAnalysis } from '../src/core/drift-fix.ts'
 import type { ActionFacts, ActionInput } from '../src/core/action-facts.ts'
 import { refuseActionFact } from '../src/core/policy.ts'
 
@@ -129,6 +129,19 @@ describe('the measured effects', () => {
     // Only the person who writes the new words knows what the word list will read then.
     expect(analysis.recommendedClears).toBeUndefined()
     expect(analysis.plan.step.target).toBe('prose')
+  })
+})
+
+describe('the loggable plan', () => {
+  it('flattens the recommended edit and keeps the other way out', () => {
+    const analysis = plan({ actionType: 'repo-code', nextStep: '现场导入候选包' })
+    const fix = loggableFix(analysis.plan)
+    expect(fix).toMatchObject({ cls: 'plan', target: 'column', field: '动作类型', value: 'field-ops' })
+    // The reason travels with the edit: a log line that says what to change but not why is half
+    // an answer.
+    expect(fix.why).not.toBe('')
+    expect(fix.alternative).toMatchObject({ target: 'prose', field: '下一步' })
+    expect(fix.alternative.why).not.toBe('')
   })
 })
 
