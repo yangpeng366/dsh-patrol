@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { detectActionDrift, driftDirection, driftFingerprintOf, type ActionDrift } from '../src/core/action-drift.ts'
-import type { ActionFix } from '../src/core/drift-fix.ts'
+import { DRIFT_RISK_ORDER, type ActionFix } from '../src/core/drift-fix.ts'
 import { DecisionLog } from '../src/core/decision-log.ts'
 import { Engine, type DecisionRecord } from '../src/core/engine.ts'
 import type { ActionField, ActionKind } from '../src/core/action-facts.ts'
@@ -268,6 +268,20 @@ describe('the drift set in the decision log', () => {
     })
   })
 
+  it('carries the risk tier, so the log says which row to fix first', async () => {
+    const { engine, records } = driftEngine()
+    await engine.runRound(T0, {
+      drift: [{
+        trigger: rowTrigger('rec-a', 'repo-code'),
+        drift: drift('repo-code', 'field-ops'),
+        fix: fix('field-ops'),
+        risk: 'looser-running',
+      }],
+    })
+
+    expect(rowLevel(records)[0]!.actionRisk).toBe('looser-running')
+  })
+
   it('writes one `updated` line when a drifted row changes its mind', async () => {
     const { engine, records } = driftEngine()
     await engine.runRound(T0, {
@@ -430,6 +444,34 @@ describe('the audit of the drift set', () => {
     const result = spawnSync(process.execPath, [auditScript, '--file', file], { encoding: 'utf8' })
     expect(result.status).toBe(0)
     expect(result.stdout).toContain('动作类型 := field-ops')
+  })
+
+  it('orders the drifted rows by the harm the disagreement can do', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-patrol-drift-'))
+    const file = join(dir, 'decisions.jsonl')
+    const log = new DecisionLog({ path: file })
+    const loggingEngine = new Engine({
+      policy: new DirectionPolicy({ version: 'v4', allowAnyRepo: true }),
+      assessor: { assess: async () => ({ kind: 'ignore' as const, reason: 'held-for-test' }) },
+      onDecision: (record) => { log.append(record) },
+    })
+    // One row per tier: the audit has its own copy of the order, and this is what pins the two.
+    const tiers = [...DRIFT_RISK_ORDER]
+    await loggingEngine.runRound(T0, {
+      drift: tiers.map((tier, index) => ({
+        trigger: rowTrigger(`rec-${index}`, 'repo-code'),
+        drift: drift('repo-code', 'field-ops'),
+        fix: fix('field-ops'),
+        risk: tier,
+      })),
+    })
+
+    const result = spawnSync(process.execPath, [auditScript, '--file', file, '--json'], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+    const audit = JSON.parse(result.stdout) as { drift: { key: string; risk: string | null }[] }
+
+    expect(audit.drift.map((entry) => entry.risk)).toEqual(tiers)
+    expect(audit.drift.map((entry) => entry.key)).toEqual(tiers.map((_, index) => `rec-${index}`))
   })
 
   it('digests a set the same way when the row order changes', () => {

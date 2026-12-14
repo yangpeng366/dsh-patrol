@@ -416,6 +416,16 @@ drift rows (the column disagrees with the row's own cells): 20
   reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步  → 改 动作类型 := field-ops（plan）
 ```
 
+**The handoff.** `scripts/drift-fix-plan.ts --sheet` turns that into one ready-to-run command per
+row, ordered by the harm the disagreement can do — the rows whose column lets through work the row
+forbids come first, the ones where the column merely blocks come next, and the rows where the
+disagreement changes no verdict come last. It prints commands and never runs them: changing that
+column is a person's edit, and no path in this plugin writes it on its own.
+
+```
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --sheet
+```
+
 Read more: `docs/action-drift.md`.
 
 **How instant answerability survives convergence:** `policy-audit` replays the state machine in

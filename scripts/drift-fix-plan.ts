@@ -18,12 +18,22 @@
  *
  * Exit codes: 0 the plan ran, 2 usage or unreadable input.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
-import { analyseDriftFix, isStateField, stateCellValue, type DriftFixAnalysis, type FixClass } from '../src/core/drift-fix.ts'
+import {
+  analyseDriftFix,
+  DRIFT_RISK_LABELS,
+  DRIFT_RISK_ORDER,
+  driftRisk,
+  isStateField,
+  stateCellValue,
+  type DriftFixAnalysis,
+  type DriftRisk,
+  type FixClass,
+} from '../src/core/drift-fix.ts'
 import { itemActionDrift, itemActionInput, itemIsDue, itemWithCell } from '../src/mapping.ts'
 import { LocalJsonSource } from '../src/source/local-json.ts'
 import type { DirectionItem } from '../src/source/provider.ts'
@@ -64,6 +74,14 @@ export interface PlanRow {
   actionAfterAlternative: string
   /** The reason the round still refused this row after the recommended edit (empty when it did not). */
   maskedBy: string
+  /** The row's own action line, as it stands — the thing a person rewrites by hand. */
+  nextStep: string
+  /** Which group this row belongs to, by the harm the disagreement can do. */
+  risk: DriftRisk
+  /** The command that applies the recommended edit; empty when the recommendation is a rewrite. */
+  command: string
+  /** The command for the other way out; empty when that one is a rewrite. */
+  alternativeCommand: string
 }
 
 /** One fix policy's round, measured. */
@@ -127,6 +145,45 @@ function outcomeOf(policy: Policy, label: string, summary: RoundResult['summary'
   }
 }
 
+/** Where the table is, for the commands the sheet prints. */
+export interface SheetTarget {
+  kind: 'bitable' | 'local-json'
+  baseToken?: string
+  tableId?: string
+  tasksFile?: string
+}
+
+/**
+ * The command a person (or an agent a person authorised) runs to apply one row's fix.
+ *
+ * Only the column edit has a command: it goes through `patrol report --action-type`, the one write
+ * path with the vocabulary's gate in front of it. Rewriting the action line is a person's edit of
+ * the table, so it gets no command — the sheet says so instead of pretending.
+ */
+export function fixCommand(id: string, value: string, target: SheetTarget): string {
+  if (target.kind === 'local-json') {
+    return `node src/cli.ts report ${id} --action-type ${value} --source local-json --tasks-file ${target.tasksFile ?? '<tasks-file>'}`
+  }
+  return `node src/cli.ts report ${id} --action-type ${value} --source bitable --base-token ${target.baseToken ?? '<base-token>'} --table-id ${target.tableId ?? '<table-id>'}`
+}
+
+/**
+ * The table a dump came from.
+ *
+ * The dump knows its own base and table, so the sheet's commands need not be handed a table id by
+ * hand — and a command naming the wrong table would write the wrong row.
+ */
+export function manifestFor(dumpPath: string): { baseToken?: string; tableId?: string } {
+  const manifest = dumpPath.replace(/\.ndjson$/, '.manifest.json')
+  if (!existsSync(manifest)) return {}
+  try {
+    const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { base_token?: string; table_id?: string }
+    return { baseToken: parsed.base_token, tableId: parsed.table_id }
+  } catch {
+    return {}
+  }
+}
+
 /**
  * The plan, measured against real rounds.
  *
@@ -135,6 +192,7 @@ function outcomeOf(policy: Policy, label: string, summary: RoundResult['summary'
  */
 export async function runDriftFixPlan(options: {
   file: string
+  target?: SheetTarget
   repos?: readonly string[]
   anyRepo?: boolean
   acceptMode?: 'off' | 'observe' | 'auto'
@@ -142,6 +200,7 @@ export async function runDriftFixPlan(options: {
   now?: Date
 }): Promise<DriftFixPlanResult> {
   const now = options.now ?? new Date()
+  const target: SheetTarget = options.target ?? { kind: 'bitable' }
   const items = await new LocalJsonSource({ path: options.file }).listItems()
 
   const drifted: { item: DirectionItem; analysis: DriftFixAnalysis }[] = []
@@ -233,6 +292,12 @@ export async function runDriftFixPlan(options: {
         stateFixProseAfter: analysis.stateFix?.proseAfter ?? '',
         actionAfterAlternative: effect.after,
         maskedBy: '',
+        nextStep: item.nextStep,
+        // The urgency is the row's own: a stopped row cannot be acted on today, however wrong its
+        // column is.
+        risk: driftRisk(analysis.drift.direction, item.intervalMin),
+        command: plan.step.target === 'column' ? fixCommand(item.id, plan.step.value, target) : '',
+        alternativeCommand: plan.alternative.target === 'column' ? fixCommand(item.id, plan.alternative.value, target) : '',
       }
     })
 
@@ -295,10 +360,55 @@ function displayWidth(text: string): number {
   return width
 }
 
+/** Shortens a long cell for printing: the first characters and an ellipsis. */
+function truncate(text: string, width: number): string {
+  if (text.length <= width) return text
+  return `${text.slice(0, width - 1)}…`
+}
+
 /** Pads to a display width, so a Chinese cell does not push the table out of line. */
 function pad(text: string, width: number): string {
   const gap = width - displayWidth(text)
   return gap > 0 ? text + ' '.repeat(gap) : text
+}
+
+/**
+ * The handoff: one ready-to-run command per row, ordered by the harm the disagreement can do.
+ *
+ * The sheet prints commands and does not run them. Changing the column is a person's edit (or an
+ * agent a person's), and the one thing this repo never does is write that column on its own.
+ */
+export function renderSheet(input: { result: DriftFixPlanResult }): string {
+  const result = input.result
+  const lines: string[] = []
+  lines.push(`--- 交接单：${result.drifted} 行漂移，按危害排序（只印命令，不执行）---`)
+  lines.push('改列是人的动作（或人授权的 agent 的动作）：本仓任何路径都不代劳，下面每条命令请人自己跑。')
+  lines.push('')
+  for (const tier of DRIFT_RISK_ORDER) {
+    const rows = result.planRows.filter((row) => row.risk === tier)
+    if (rows.length === 0) continue
+    lines.push(`[${tier}] ${DRIFT_RISK_LABELS[tier]}  —— ${rows.length} 行`)
+    for (const row of rows) {
+      const edit = `${row.fixField} := ${row.fixValue}`
+      const change = row.actionAfter === '' ? `${row.actionBefore} → ?` : `${row.actionBefore} → ${row.actionAfter}`
+      lines.push(`  ${pad(row.id, 17)} ${pad(edit, 24)} ${pad(change, 30)}`)
+      if (row.command) {
+        lines.push(`      ${row.command}`)
+      } else {
+        lines.push(`      推荐改法是人改写「${row.fixField}」（本仓不代劳）：${truncate(row.nextStep, 160) || '（空）'}`)
+        if (row.alternativeCommand) lines.push(`      另一条路：${row.alternativeCommand}`)
+      }
+    }
+    lines.push('')
+  }
+  const mechanical = result.planRows.filter((row) => row.command !== '').length
+  lines.push('--- 汇总 ---')
+  for (const tier of DRIFT_RISK_ORDER) {
+    const count = result.planRows.filter((row) => row.risk === tier).length
+    if (count > 0) lines.push(`${tier}: ${count}`)
+  }
+  lines.push(`机械改法（一条命令一行）: ${mechanical}；需人改写「下一步」: ${result.planRows.length - mechanical}`)
+  return lines.join('\n')
 }
 
 /** The human report: which cell to edit, and what each fix does to the round. */
@@ -367,6 +477,10 @@ interface DriftFixPlanArgs {
   policyVersion: string
   acceptMode: 'off' | 'observe' | 'auto'
   json: boolean
+  /** Print the handoff: one ready-to-run command per row, ordered by the harm the disagreement does. */
+  sheet: boolean
+  baseToken?: string
+  tableId?: string
 }
 
 const USAGE = `usage: node scripts/drift-fix-plan.ts (--tasks-file <items.json> | --dump [<path>])
@@ -379,6 +493,10 @@ const USAGE = `usage: node scripts/drift-fix-plan.ts (--tasks-file <items.json> 
   --policy <version>    policy version to stamp on decisions (default v5-shadow)
   --accept-mode <m>     off | observe | auto (default observe)
   --json                print the plan as one JSON object
+  --sheet               print the handoff: one ready-to-run command per row, ordered by the harm
+                        the disagreement can do (prints commands, never runs them)
+  --base-token <token>  the Bitable base token for the commands (default: the dump's own manifest)
+  --table-id <id>       the Bitable table id for the commands (default: the dump's own manifest)
 
 Read-only: every fix is applied to an in-memory copy of the row and the rounds run on temporary
 files under the system temp directory; the table is never written.`
@@ -398,6 +516,7 @@ export function parseArgs(argv: string[]): DriftFixPlanArgs {
     policyVersion: 'v5-shadow',
     acceptMode: 'observe',
     json: false,
+    sheet: false,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? ''
@@ -441,6 +560,17 @@ export function parseArgs(argv: string[]): DriftFixPlanArgs {
       }
       case '--json':
         options.json = true
+        break
+      case '--sheet':
+        options.sheet = true
+        break
+      case '--base-token':
+        options.baseToken = flagValue(argv, index, arg)
+        index += 1
+        break
+      case '--table-id':
+        options.tableId = flagValue(argv, index, arg)
+        index += 1
         break
       default:
         throw new Error(`unknown argument ${arg}`)
@@ -488,8 +618,19 @@ async function main(argv: string[]): Promise<number> {
   }
 
   try {
+    // The commands name the table the rows came from: a dump knows its own base and table, and a
+    // command naming the wrong table would write the wrong row.
+    const fromManifest = dump ? manifestFor(dump) : {}
+    const target: SheetTarget = options.tasksFile
+      ? { kind: 'local-json', tasksFile: resolve(options.tasksFile) }
+      : {
+          kind: 'bitable',
+          baseToken: options.baseToken ?? fromManifest.baseToken ?? process.env['PATROL_BASE_TOKEN'],
+          tableId: options.tableId ?? fromManifest.tableId ?? process.env['PATROL_TABLE_ID'],
+        }
     const result = await runDriftFixPlan({
       file,
+      target,
       repos: options.repos,
       anyRepo: options.anyRepo,
       acceptMode: options.acceptMode,
@@ -531,13 +672,15 @@ async function main(argv: string[]): Promise<number> {
       return 0
     }
     console.log(
-      renderPlan({
-        source: file,
-        policy: options.policyVersion,
-        acceptMode: options.acceptMode,
-        allowlist,
-        result,
-      }),
+      options.sheet
+        ? renderSheet({ result })
+        : renderPlan({
+            source: file,
+            policy: options.policyVersion,
+            acceptMode: options.acceptMode,
+            allowlist,
+            result,
+          }),
     )
     return 0
   } catch (error) {

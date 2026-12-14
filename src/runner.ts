@@ -7,7 +7,7 @@
 import { Engine, type DriftRow, type RoundSummary } from './core/engine.ts'
 import type { Dispatcher } from './dispatch.ts'
 import type { Trigger } from './core/model.ts'
-import { analyseDriftFix, loggableFix } from './core/drift-fix.ts'
+import { analyseDriftFix, driftRisk, loggableFix } from './core/drift-fix.ts'
 import { itemActionDrift, itemActionInput, itemIsDue, itemIsStopped, itemToTrigger } from './mapping.ts'
 import type { DirectionItem, SourceProvider } from './source/provider.ts'
 
@@ -64,7 +64,14 @@ export class PatrolRunner {
         const fact = itemActionDrift(item)
         if (!fact) return undefined
         const analysis = analyseDriftFix(itemActionInput(item), fact)
-        return { trigger: triggerOf(item), drift: fact, fix: loggableFix(analysis.plan) }
+        return {
+          trigger: triggerOf(item),
+          drift: fact,
+          fix: loggableFix(analysis.plan),
+          // The urgency is the row's own: a stopped row cannot be acted on today, however wrong
+          // its column is.
+          risk: driftRisk(fact.direction, item.intervalMin),
+        }
       })
       .filter((row): row is DriftRow => row !== undefined)
 

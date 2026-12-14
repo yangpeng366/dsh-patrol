@@ -35,7 +35,7 @@ import { Engine, type DecisionRecord, type DriftRow, type RoundSummary } from '.
 import { DecisionLog } from '../src/core/decision-log.ts'
 import { DirectionPolicy } from '../src/core/policy.ts'
 import { inspectAction, type ActionKind, type ActionSource } from '../src/core/action-facts.ts'
-import { analyseDriftFix, loggableFix } from '../src/core/drift-fix.ts'
+import { analyseDriftFix, driftRisk, loggableFix } from '../src/core/drift-fix.ts'
 import type { Trigger } from '../src/core/model.ts'
 import { itemActionDrift, itemActionFact, itemActionInput, itemIsDue, itemIsStopped, itemToTrigger } from '../src/mapping.ts'
 import { LocalJsonSource } from '../src/source/local-json.ts'
@@ -349,6 +349,8 @@ export interface DriftReportRow {
   cls: string
   /** The edit this row needs, as `cell := value`. */
   fix: string
+  /** Which group this row belongs to, by the harm the disagreement can do. */
+  risk: string
 }
 
 export interface RoundResult {
@@ -441,8 +443,16 @@ export async function runLocalJsonRound(options: {
       due: itemIsDue(item, now),
       cls: plan.cls,
       fix: `${plan.step.field} := ${plan.step.value}`,
+      risk: driftRisk(fact.direction, item.intervalMin),
     })
-    drift.push({ trigger: triggerOf(item), drift: fact, fix: loggableFix(plan) })
+    drift.push({
+      trigger: triggerOf(item),
+      drift: fact,
+      fix: loggableFix(plan),
+      // The urgency is the row's own: a stopped row cannot be acted on today, however wrong its
+      // column is.
+      risk: driftRisk(fact.direction, item.intervalMin),
+    })
   }
 
   const summary = await engine.runRound(now, { stopped: stopped.map((item) => triggerOf(item)), drift })
@@ -547,7 +557,7 @@ export function renderReport(input: ReportInput): string {
       lines.push(
         `  ${row.id.padEnd(18)} column=${row.columnKind.padEnd(11)} prose=${row.proseKind.padEnd(11)} ` +
           `from=${row.proseField.padEnd(6)} ${row.direction.padEnd(15)} ${row.due ? 'due' : 'off'}  ` +
-          `改 ${row.fix}（${row.cls}）`,
+          `改 ${row.fix}（${row.cls}）[${row.risk}]`,
       )
     }
   }

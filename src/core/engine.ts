@@ -8,7 +8,7 @@
 import type { AcceptMode, Assessor, Candidate } from './eval.ts'
 import type { ActionSource } from './action-facts.ts'
 import { driftFingerprintOf, type ActionDrift } from './action-drift.ts'
-import type { ActionFix } from './drift-fix.ts'
+import type { ActionFix, DriftRisk } from './drift-fix.ts'
 import type { Assignment, Mandate, Strength, Thread, Ticket, TicketEndBy, Trigger, TriggerDisposition } from './model.ts'
 import type { Policy } from './policy.ts'
 import { itemScope } from '../mapping.ts'
@@ -53,6 +53,8 @@ interface DriftRowState {
   drift: ActionDrift
   /** Which cell to edit, when the caller worked the plan out. */
   fix?: ActionFix
+  /** Which group this row belongs to, by the harm the disagreement can do. */
+  risk?: DriftRisk
   /** Digest of what this row's line says: the disagreement plus the recommended fix. */
   digest: string
 }
@@ -127,6 +129,8 @@ export interface DecisionRecord {
    * drifted row but not the edit leaves the reader to work it out again by hand.
    */
   actionFix?: ActionFix
+  /** Which group this row belongs to, by the harm the disagreement can do. */
+  actionRisk?: DriftRisk
   /** Present when the verdict was an accept that was held back for review. */
   wouldAccept?: { title: string; scope: string; rules: string[] }
   ticketId?: string
@@ -144,6 +148,13 @@ export interface DriftRow {
    * plan travels with the row: the log then carries the answer, not only the disagreement.
    */
   fix?: ActionFix
+  /**
+   * Which group this row belongs to, by the harm the disagreement can do.
+   *
+   * The log is read by people deciding what to fix first, so the line says how urgent it is, not
+   * only what to change.
+   */
+  risk?: DriftRisk
 }
 
 export interface RoundInput {
@@ -503,7 +514,8 @@ export class Engine {
         trigger: row.trigger,
         drift: row.drift,
         fix: row.fix,
-        digest: driftRowDigest(key, row.drift, row.fix),
+        risk: row.risk,
+        digest: driftRowDigest(key, row.drift, row.fix, row.risk),
         ...identity,
       })
     }
@@ -569,6 +581,7 @@ export class Engine {
       ...this.rowOf(row.trigger),
       actionDrift: row.drift,
       actionFix: row.fix,
+      actionRisk: row.risk,
       driftEvent: event,
       driftCount: count,
       driftFingerprint: fingerprint,
@@ -671,13 +684,14 @@ function sortedStoppedRows(rows: Iterable<StoppedRowState>): StoppedRowState[] {
  * The `why` texts are deliberately left out: rewording an explanation is not a change of answer,
  * and a digest that moved on every reword would make the set look changed when nothing did.
  */
-function driftRowDigest(key: string, drift: ActionDrift, fix?: ActionFix): string {
+function driftRowDigest(key: string, drift: ActionDrift, fix?: ActionFix, risk?: DriftRisk): string {
   const material = [
     key,
     drift.columnKind,
     drift.proseKind,
     drift.proseField,
     fix ? `${fix.cls}\u0000${fix.target}\u0000${fix.field}\u0000${fix.value}` : '',
+    risk ?? '',
   ].join('\u0000')
   return createHash('sha256').update(material).digest('hex')
 }

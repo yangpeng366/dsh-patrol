@@ -43,6 +43,20 @@ function stoppedRowKey(record) {
 
 const DRIFT_EVENTS = new Set(['snapshot', 'added', 'removed', 'updated', 'heartbeat'])
 
+/**
+ * The order to fix in: harm first, tidiness last.
+ *
+ * Mirrors `DRIFT_RISK_ORDER` in `src/core/drift-fix.ts`; the two are pinned against each other by
+ * `tests/action-drift.spec.ts`, so the audit cannot rank rows differently from the engine.
+ */
+const DRIFT_RISK_ORDER = ['looser-running', 'tighter-running', 'looser-stopped', 'tighter-stopped', 'harmless']
+
+/** Where a row sits in that order; rows without a tier go last. */
+function driftRiskRank(risk) {
+  const index = DRIFT_RISK_ORDER.indexOf(risk)
+  return index === -1 ? DRIFT_RISK_ORDER.length : index
+}
+
 function driftEventOf(record) {
   return typeof record.driftEvent === 'string' && DRIFT_EVENTS.has(record.driftEvent) ? record.driftEvent : null
 }
@@ -231,6 +245,7 @@ export function auditText(text) {
         proseKind: detail?.proseKind ?? null,
         proseField: detail?.proseField ?? null,
         direction: detail?.direction ?? null,
+        risk: typeof record.actionRisk === 'string' ? record.actionRisk : null,
         fix: fixDetail
           ? {
               cls: fixDetail.cls ?? null,
@@ -311,8 +326,10 @@ export function auditText(text) {
     lastLine: lastStoppedLine,
     lastHeartbeat: lastStoppedHeartbeat,
   }
+  // Ordered by the harm the disagreement can do, then by row identity: the reader's first question
+  // is "which of these do I fix now", and the answer should not be "the one with the smallest id".
   const drift = [...driftRows.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .sort(([a, left], [b, right]) => (driftRiskRank(left.risk) - driftRiskRank(right.risk)) || (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, entry]) => ({ key, ...entry }))
   const driftFingerprint = driftFingerprintOf(driftRows)
   const driftState = {
@@ -362,7 +379,8 @@ function formatHuman(file, summary) {
   out.push(`drift rows (the column disagrees with the row's own cells): ${summary.drift.length}`)
   for (const entry of summary.drift) {
     const fix = entry.fix ? `  → 改 ${entry.fix.field ?? '?'} := ${entry.fix.value ?? '?'}（${entry.fix.cls ?? '?'}）` : ''
-    out.push(`  #${entry.line} ${entry.ts ?? '(no ts)'} ${entry.recordId ?? '(no recordId)'}  column=${entry.columnKind ?? '?'}  prose=${entry.proseKind ?? '?'}  from=${entry.proseField ?? '?'}  ${entry.direction ?? ''}${fix}`)
+    const risk = entry.risk ? `[${entry.risk}] ` : ''
+    out.push(`  #${entry.line} ${entry.ts ?? '(no ts)'} ${entry.recordId ?? '(no recordId)'}  ${risk}column=${entry.columnKind ?? '?'}  prose=${entry.proseKind ?? '?'}  from=${entry.proseField ?? '?'}  ${entry.direction ?? ''}${fix}`)
   }
   out.push(`drift set: count=${summary.driftState.count} fingerprint=${summary.driftState.fingerprint} lastEvent=${summary.driftState.lastEvent ?? '(none)'} heartbeatMatches=${summary.driftState.heartbeatMatches ?? '(n/a)'}`)
   if (summary.badLines.length > 0) {

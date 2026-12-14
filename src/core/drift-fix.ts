@@ -91,6 +91,56 @@ export interface DriftFixPlan {
 }
 
 /**
+ * How much harm the disagreement can do, and hence who to fix first.
+ *
+ * The order is the order of harm, not the order of the table:
+ *
+ *   - `looser-running` — the column lets through repo work while the row's own cells say the work
+ *     needs a person (现场 / 发布 / 密钥 / 配置 / 拍板), and the row is running: an unattended round
+ *     may act on it right now. Fix first.
+ *   - `tighter-running` — the column blocks repo work the row asks for, and the row is running: the
+ *     direction is stalled. Fix next — and note that fixing it grants unattended work, so it is a
+ *     decision, not a chore.
+ *   - `looser-stopped` — the column is too loose but the row is stopped: latent, and it bites the
+ *     moment the row resumes.
+ *   - `tighter-stopped` — the column is too tight and the row is stopped: least urgent.
+ *   - `harmless` — the two readings agree on whether the work is in-repo, so the disagreement
+ *     itself neither lets anything through nor blocks anything. Sync it when convenient.
+ */
+export type DriftRisk = 'looser-running' | 'tighter-running' | 'looser-stopped' | 'tighter-stopped' | 'harmless'
+
+/** The order to fix in: harm first, tidiness last. */
+export const DRIFT_RISK_ORDER: readonly DriftRisk[] = [
+  'looser-running',
+  'tighter-running',
+  'looser-stopped',
+  'tighter-stopped',
+  'harmless',
+]
+
+/** One line for a human: what this group means. */
+export const DRIFT_RISK_LABELS: Readonly<Record<DriftRisk, string>> = {
+  'looser-running': '危险：列放行了词表说不能无人值守做的事，而这一行在跑',
+  'tighter-running': '挡住：列压住了本可推进的活，而这一行在跑（改列＝放行，需人点头）',
+  'looser-stopped': '潜伏：列放行着，但这一行停跑——一恢复就撞上',
+  'tighter-stopped': '停跑且被压住：最不急',
+  'harmless': '不改判决：两读对「是不是仓内活」没分歧，顺手同步即可',
+}
+
+/**
+ * Which group a drifted row belongs to.
+ *
+ * The direction comes from the disagreement itself (which side is looser) and the schedule from
+ * the row: a stopped row cannot be acted on today, however wrong its column is.
+ */
+export function driftRisk(direction: ActionDrift['direction'], intervalMin: number): DriftRisk {
+  const running = intervalMin > 0
+  if (direction === 'column-looser') return running ? 'looser-running' : 'looser-stopped'
+  if (direction === 'column-tighter') return running ? 'tighter-running' : 'tighter-stopped'
+  return 'harmless'
+}
+
+/**
  * The plan in the shape the decision log carries.
  *
  * The log is the trail a human reads when the table is not in front of them, so it has to carry

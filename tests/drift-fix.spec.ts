@@ -16,7 +16,15 @@
 import { describe, expect, it } from 'vitest'
 
 import { detectActionDrift } from '../src/core/action-drift.ts'
-import { analyseDriftFix, isStateField, loggableFix, stateCellValue, type DriftFixAnalysis } from '../src/core/drift-fix.ts'
+import {
+  analyseDriftFix,
+  DRIFT_RISK_ORDER,
+  driftRisk,
+  isStateField,
+  loggableFix,
+  stateCellValue,
+  type DriftFixAnalysis,
+} from '../src/core/drift-fix.ts'
 import type { ActionFacts, ActionInput } from '../src/core/action-facts.ts'
 import { refuseActionFact } from '../src/core/policy.ts'
 
@@ -142,6 +150,31 @@ describe('the loggable plan', () => {
     expect(fix.why).not.toBe('')
     expect(fix.alternative).toMatchObject({ target: 'prose', field: '下一步' })
     expect(fix.alternative.why).not.toBe('')
+  })
+})
+
+describe('the risk tiers', () => {
+  it('puts harm first and tidiness last', () => {
+    expect(DRIFT_RISK_ORDER).toEqual([
+      'looser-running',
+      'tighter-running',
+      'looser-stopped',
+      'tighter-stopped',
+      'harmless',
+    ])
+  })
+
+  it('reads the direction of the disagreement and the row\'s schedule', () => {
+    // The column lets through what the row forbids, and the row is running: an unattended round
+    // may act on it right now.
+    expect(driftRisk('column-looser', 60)).toBe('looser-running')
+    // The same disagreement on a stopped row is latent, not live.
+    expect(driftRisk('column-looser', 0)).toBe('looser-stopped')
+    // The column blocks work the row asks for: the direction is stalled.
+    expect(driftRisk('column-tighter', 60)).toBe('tighter-running')
+    expect(driftRisk('column-tighter', 0)).toBe('tighter-stopped')
+    // Both readings agree on whether the work is in-repo: nothing is let through or blocked.
+    expect(driftRisk('column-other', 60)).toBe('harmless')
   })
 })
 

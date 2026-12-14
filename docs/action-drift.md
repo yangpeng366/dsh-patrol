@@ -63,6 +63,9 @@
 - 行级另带 `actionFix`：**该改哪一格、改成什么、为什么，以及另一条路**（见 §5）。算修法的是手里有行
   各格的那一方（`src/runner.ts`），故日志不必回表就能回答「这行该改哪儿」；`updated` 事件让这答案随行
   的变化更新，而不是停在首轮。
+- 行级另带 `actionRisk`：**这一行该排第几**（`looser-running` / `tighter-running` / `looser-stopped` /
+  `tighter-stopped` / `harmless`，见 §5.3）。日志是给人决定「先动哪一行」用的，只点名不排序，人还得
+  自己排一遍。
 - `driftFingerprint` = 排序后 `recordId\0columnKind\0proseKind\0proseField` 的 sha256：
   集合成员不变但某一行的漂移内容变了，指纹也会动。
 
@@ -162,7 +165,8 @@ node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_2026
 - 2 行「动作层会放行、轮次仍拒」：`reczz28O130mDDnb`（`read-only-direction`）、`reczz28eKwRj1Avi`
   （`schedule-stopped`）。两层都得看，只看动作层会把这两行算错。
 - 最该看的一行仍是 `reczz28Z0KtPVs4e`：列 `repo-code`、词表 `field-ops`，改列后 `admit → action-field-ops`
-  ——这一行今天正以「仓内代码活」的资格，等着无人值守地跑一个现场动作。
+  ——列放行了词表说不能无人值守做的事。**更正**：这一行停跑（巡检间隔 0），所以它是**潜伏**而不是
+  正在发生；一恢复巡检就撞上（见 §5.3 的分级）。在跑的行里，没有一行属于「危险」那一档。
 - 「按推荐」与「只改列」这轮数字相同：6 行混写行的推荐改法是人改写，脚本以另一条路（改列）作可测代理，
   两者恰好都是改列。代理与推荐的区别写在每行的 `?` 里。
 
@@ -187,6 +191,44 @@ node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_2026
 
 「人工复核一致率」要人给标签，本仓给不了；但复核不必从 84 行里挑——列与行自身矛盾的那 20 行，日志已经
 逐行点名列出了（连同该改哪一格），复核从这 20 行里挑即可。
+
+### 5.3 交接单：每行一条命令，按危害排序
+
+日志与审计都说得出「改哪一格」，但人还得自己把命令拼出来。`scripts/drift-fix-plan.ts --sheet`
+把这一步也做完：**按危害排序，每行一条现成的命令**（只印不跑）。
+
+```
+--- 交接单：20 行漂移，按危害排序（只印命令，不执行）---
+改列是人的动作（或人授权的 agent 的动作）：本仓任何路径都不代劳，下面每条命令请人自己跑。
+
+[tighter-running] 挡住：列压住了本可推进的活，而这一行在跑（改列＝放行，需人点头）  —— 4 行
+  recvsoUROVsJw4    动作类型 := repo-test    action-unclear → admit
+      node src/cli.ts report recvsoUROVsJw4 --action-type repo-test --source bitable --base-token … --table-id …
+...
+--- 汇总 ---
+tighter-running: 4
+looser-stopped: 1
+tighter-stopped: 2
+harmless: 13
+机械改法（一条命令一行）: 14；需人改写「下一步」: 6
+```
+
+危害分级（`src/core/drift-fix.ts` 的 `driftRisk()`，日志里也带 `actionRisk`）：
+
+| 级 | 判据 | 含义 |
+|---|---|---|
+| `looser-running` | 列放行 + 在跑 | 列放行了词表说不能无人值守做的事，而这一行在跑——先改 |
+| `tighter-running` | 列挡住 + 在跑 | 列压住了本可推进的活；改列＝放行，需人点头 |
+| `looser-stopped` | 列放行 + 停跑 | 潜伏，一恢复巡检就撞上 |
+| `tighter-stopped` | 列挡住 + 停跑 | 最不急 |
+| `harmless` | 两读对「是不是仓内活」没分歧 | 改了也不改判决，顺手同步即可 |
+
+实测（2026-12-15，同一份 2026-11-29 dump）：**「危险」那一档今天是空的**——唯一一行「列放行」
+的行（`reczz28Z0KtPVs4e`）停跑，故属潜伏；4 行属「挡住」（改列＝放行，需人点头），13 行不改判决。
+
+命令只印不跑：`patrol report --action-type` 是唯一带词表闸门的写路径，而**改「下一步」没有命令可代劳**
+（那是人改表的文本），故那几行只给「该改哪一格 + 原文 + 另一条路」。表与库从 dump 自带的 manifest
+里读，不必手填——手填错表就写错行。
 
 ## 6. 边界
 

@@ -56,7 +56,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/release-check.mjs` | 发布自检：三道门 + 打包内容 + 解包 CLI 自检 + 版本一致 |
 | `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift；漂移行直接印出该改哪一格 |
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
-| `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；只读，不写表 |
+| `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；`--sheet` 另出交接单（每行一条现成命令，按危害排序）；只读，不写表 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
 | `tests/` | 21 个文件 / 299 例，钉住闸门、词表、指纹、日志、审计 |
@@ -233,6 +233,19 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 - 另有一条：修法随行入日志（`actionFix`），因为日志是给人看的，而人手上未必有那张表；算修法的
   是手里有行各格的那一方（`src/runner.ts`），故日志不必回表就能回答「这行该改哪儿」。
 
+### 7.17 交接单要按危害排序，也只能印命令
+
+- 症状：日志点名了 20 行漂移、审计也说了「改哪一格」，但人还得自己把 `patrol report --action-type`
+  拼出来；二十行一起看，先改哪一行没有依据；
+- 原因：漂移日志按行身份排（稳定），不是按危害排；而「危害」要两样东西才判得出——分歧的方向
+  （列放行还是列挡住）与行的日程（在跑还是停跑）；
+- 对策：`src/core/drift-fix.ts` 的 `driftRisk()` 按这两样分五档（`looser-running` /
+  `tighter-running` / `looser-stopped` / `tighter-stopped` / `harmless`），日志行带 `actionRisk`，
+  审计按此排序，交接单按此分组。**只有改列有命令**：`patrol report --action-type` 是唯一带词表闸门
+  的写路径；改「下一步」是人改表的文本，没有命令可代劳，故那几行只给「该改哪一格 + 原文 + 另一条路」。
+- 另一条实测坑：**危险档未必有行**。2026-12-15 实测，20 行里「列放行且在跑」的是 0 行——唯一一行
+  「列放行」的行停跑，属潜伏。故分级不是摆设：哪天它恢复巡检，它就是第一条。
+
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后三条：
@@ -248,5 +261,6 @@ node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20
 node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo   # 逐行给改法，并量各改法的 observed/ignored
 node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261211.jsonl   # 日志里带修法
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261211.jsonl   # 漂移行直接印出「改哪一格」
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --sheet   # 交接单：每行一条命令，按危害排序
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
 ```

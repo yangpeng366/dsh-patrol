@@ -51,6 +51,8 @@ export interface DecisionLogEntry {
   actionDrift?: ActionDrift
   /** Which cell to edit, on a row-level line. */
   actionFix?: ActionFix
+  /** Which group the row belongs to, by the harm the disagreement can do. */
+  actionRisk?: DecisionRecord['actionRisk']
   /** Present when the verdict was an accept held back for review (`observe` / `off`). */
   wouldAccept?: { title: string; scope: string; rules: string[] }
   triggerId: string
@@ -110,6 +112,7 @@ export function toDecisionLogEntry(decision: DecisionRecord, ts: Date): Decision
   if (decision.driftFingerprint) entry.driftFingerprint = decision.driftFingerprint
   if (decision.actionDrift) entry.actionDrift = decision.actionDrift
   if (decision.actionFix) entry.actionFix = decision.actionFix
+  if (decision.actionRisk) entry.actionRisk = decision.actionRisk
   if (decision.wouldAccept) entry.wouldAccept = decision.wouldAccept
   if (decision.ticketId) entry.ticketId = decision.ticketId
   return entry

@@ -11,6 +11,21 @@
 
 ### Added
 
+- 漂移的交接单：日志与审计说得出「改哪一格」，但人还得自己把命令拼出来——
+  `scripts/drift-fix-plan.ts --sheet` 按危害排序、每行给一条现成的 `patrol report --action-type`
+  命令，**只印不跑**（改列是人的动作，本仓任何路径都不代劳）。危害分级由
+  `src/core/drift-fix.ts` 的 `driftRisk()` 判，依据两样：分歧的方向（列放行还是列挡住）与行的日程
+  （在跑还是停跑）——`looser-running` / `tighter-running` / `looser-stopped` / `tighter-stopped` /
+  `harmless` 五档；漂移行日志另带 `actionRisk`，`policy-audit` 按此排序，故「先动哪一行」不用人再排一遍。
+  **只有改列有命令**：改「下一步」是人改表的文本，没有命令可代劳，那几行只给「该改哪一格 + 原文 +
+  另一条路」。表与库从 dump 自带的 manifest 读，不必手填（手填错表就写错行）。
+  实测（2026-12-15，同一份 2026-11-29 dump，84 行）：漂移 20 行——tighter-running 4 · looser-stopped 1 ·
+  tighter-stopped 2 · harmless 13；**「危险」档今天是空的**（唯一一行「列放行」的行停跑，属潜伏）；
+  机械改法 14 行（一条命令一行），另 6 行要人改写「下一步」。
+  更正前文一处措辞：`reczz28Z0KtPVs4e`（列 `repo-code`、词表 `field-ops`）**停跑**，故是潜伏而非
+  「正等着无人值守地跑」。
+  测试：全仓 417 passed（29 files），`tsc --noEmit` 零错，`node scripts/release-check.mjs` PASS。
+
 - 漂移修法进了决策日志：漂移行的日志带上 `actionFix`——该改哪一格、改成什么、为什么、另一条路，
   故 `policy-audit` 读日志即得答案，不必回表（算修法的是手里有行各格的 `src/runner.ts`，
   `src/core/drift-fix.ts` 的 `loggableFix()` 把它压成日志形状）。同时补上一个 `updated` 事件：
