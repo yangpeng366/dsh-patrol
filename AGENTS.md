@@ -56,7 +56,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/release-check.mjs` | 发布自检：三道门 + 打包内容 + 解包 CLI 自检 + 版本一致 |
 | `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift；漂移行直接印出该改哪一格 |
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
-| `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；`--sheet` 另出交接单（每行一条现成命令，按危害排序）；只读，不写表 |
+| `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；`--sheet` 另出交接单（每行一条现成命令，按危害排序）；`--review` 出复核单（切 auto 会起活的那几行 + 一格待人填的结论）；只读，不写表 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
 | `tests/` | 21 个文件 / 299 例，钉住闸门、词表、指纹、日志、审计 |
@@ -246,6 +246,20 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 - 另一条实测坑：**危险档未必有行**。2026-12-15 实测，20 行里「列放行且在跑」的是 0 行——唯一一行
   「列放行」的行停跑，属潜伏。故分级不是摆设：哪天它恢复巡检，它就是第一条。
 
+### 7.18 复核单只能问「该起活吗」，算法不能替人答
+
+- 症状：方向表问的最后一个度量是「切 auto 后开关数与人工复核一致率」——开关数量出来了（3 → 5），
+  一致率还是空的：仓里没有标签来源，而「该不该让这行无人值守地跑」本来也不是代码能答的；
+- 原因：这一致率需要两样东西——**人给的标签**，与**一个不必人自己拼的算法**。前者仓里给不了，
+  后者一直没有，于是复核对 84 行开跑，人当然不跑；
+- 对策：把面缩到最小——`--review` 只列切 auto 真正会起活的行（现表 3、改列后 5），连同证据与一格
+  待填的结论；`--review-csv` 出可填的 CSV，`--review-rate` 读回来算一致率（**不需要表**：它答的是一份
+  文件的事）。
+- 两条算法口径，缺一不可：**「待定」与空格不进分母**（没判的不算判错，否则是拿没做完当不一致），
+  **不认识的结论是错不是待定**（打错字不能悄悄变成一个结论；退出码 2，报出是哪一行哪个值）。
+  「待定」之外另有一条：**一致率这一栏在有人复核之前是空的**，仓里只备好了单子与算法——演示数字不是
+  复核结果，文档里要说清。
+
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后三条：
@@ -262,5 +276,7 @@ node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_2026
 node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261211.jsonl   # 日志里带修法
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261211.jsonl   # 漂移行直接印出「改哪一格」
 node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --sheet   # 交接单：每行一条命令，按危害排序
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --review-csv .artifacts/review-20261215.csv   # 复核单：切 auto 会起活的那几行
+node scripts/drift-fix-plan.ts --review-rate .artifacts/review-20261215.csv   # 读回填好的结论，算一致率
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
 ```

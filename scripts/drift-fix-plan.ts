@@ -98,6 +98,36 @@ export interface PolicyOutcome {
   drift: number
 }
 
+/**
+ * One row of the review sheet: would an unattended round start it, and should it?
+ *
+ * The question the repo cannot answer is the last one — only a person can say whether a row may
+ * run unattended. What the repo can do is make the question small: name the rows that would start,
+ * say what starts them, and leave one blank for the verdict.
+ */
+export interface ReviewRow {
+  id: string
+  title: string
+  /** Whether auto would start this row as the table stands. */
+  inAsIs: boolean
+  /** Whether auto would start it after the recommended fixes. */
+  inAfterFix: boolean
+  /** The drift facts, when the row drifted. */
+  columnKind?: string
+  proseKind?: string
+  /** The recommended edit, as `cell := value`. */
+  fix?: string
+  /** The action layer's outcome now, and after the recommended fix. */
+  actionBefore?: string
+  actionAfter?: string
+  /** Which group this row belongs to, by the harm the disagreement can do. */
+  risk?: DriftRisk
+  /** The row's own action line: the evidence a human judges on. */
+  nextStep: string
+  /** The human's verdict: `对` / `错` / `待定`; `null` until they fill it in. */
+  verdict: string | null
+}
+
 /** The whole plan. */
 export interface DriftFixPlanResult {
   rows: number
@@ -117,6 +147,8 @@ export interface DriftFixPlanResult {
   needsWords: number
   /** Rows the fix would let through the action layer, but which the round still refuses. */
   masked: number
+  /** The rows an unattended round would start, and the blank each one needs a verdict in. */
+  review: ReviewRow[]
 }
 
 /** The policies the plan measures, in the order they are reported. */
@@ -214,7 +246,7 @@ export async function runDriftFixPlan(options: {
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-drift-fix-'))
   try {
     let seq = 0
-    const roundOf = async (rows: DirectionItem[]): Promise<RoundResult> => {
+    const roundOf = async (rows: DirectionItem[], acceptMode = options.acceptMode): Promise<RoundResult> => {
       seq += 1
       const path = join(tempDir, `round-${seq}.json`)
       writeFileSync(path, `${JSON.stringify(rows, null, 2)}\n`, 'utf8')
@@ -222,7 +254,7 @@ export async function runDriftFixPlan(options: {
         file: path,
         repos: options.repos,
         anyRepo: options.anyRepo,
-        acceptMode: options.acceptMode,
+        acceptMode,
         policyVersion: options.policyVersion,
         now,
       })
@@ -322,6 +354,39 @@ export async function runDriftFixPlan(options: {
     }
 
     const measurable = planRows.filter((row) => row.recommendedMeasurable)
+
+    // The review set: the rows an unattended round would actually start — as the table stands, and
+    // after the recommended fixes. Whether those *should* start is the one question the repo cannot
+    // answer; what it can do is make the question small: name the rows, say what starts them, and
+    // leave one blank for the verdict.
+    const admitted = (result: RoundResult): Set<string> =>
+      new Set(
+        result.decisions
+          .filter((decision) => decision.verdict === 'admitted')
+          .map((decision) => decision.recordId ?? '')
+          .filter((id) => id !== ''),
+      )
+    const inAsIs = admitted(await roundOf(items, 'auto'))
+    const inAfterFix = admitted(await roundOf(recommendedRows, 'auto'))
+    const review: ReviewRow[] = [...new Set([...inAsIs, ...inAfterFix])].sort().map((id) => {
+      const item = items.find((entry) => entry.id === id)
+      const planRow = planRows.find((row) => row.id === id)
+      return {
+        id,
+        title: item?.title ?? '',
+        inAsIs: inAsIs.has(id),
+        inAfterFix: inAfterFix.has(id),
+        columnKind: planRow?.columnKind,
+        proseKind: planRow?.proseKind,
+        fix: planRow ? `${planRow.fixField} := ${planRow.fixValue}` : undefined,
+        actionBefore: planRow?.actionBefore,
+        actionAfter: planRow?.actionAfter,
+        risk: planRow?.risk,
+        nextStep: item?.nextStep ?? '',
+        verdict: null,
+      }
+    })
+
     return {
       rows: items.length,
       due: items.filter((item) => itemIsDue(item, now)).length,
@@ -335,6 +400,7 @@ export async function runDriftFixPlan(options: {
       harmless: measurable.filter((row) => row.actionBefore === row.actionAfter).length,
       needsWords: planRows.length - measurable.length,
       masked: planRows.filter((row) => row.maskedBy !== '').length,
+      review,
     }
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
@@ -370,6 +436,131 @@ function truncate(text: string, width: number): string {
 function pad(text: string, width: number): string {
   const gap = width - displayWidth(text)
   return gap > 0 ? text + ' '.repeat(gap) : text
+}
+
+/** One CSV field, quoted when it carries a comma, a quote or a newline. */
+function csvField(value: string): string {
+  if (!/[",\n\r]/.test(value)) return value
+  return `"${value.replace(/"/g, '""')}"`
+}
+
+/** The review sheet as a CSV: one row per line, the last column empty for the verdict. */
+export function writeReviewCsv(rows: ReviewRow[]): string {
+  const header = ['id', 'title', 'in_as_is', 'in_after_fix', 'risk', 'column', 'prose', 'fix', 'action_before', 'action_after', 'next_step', 'verdict']
+  const lines = [header.join(',')]
+  for (const row of rows) {
+    lines.push([
+      row.id,
+      row.title,
+      row.inAsIs ? 'yes' : 'no',
+      row.inAfterFix ? 'yes' : 'no',
+      row.risk ?? '',
+      row.columnKind ?? '',
+      row.proseKind ?? '',
+      row.fix ?? '',
+      row.actionBefore ?? '',
+      row.actionAfter ?? '',
+      row.nextStep,
+      row.verdict ?? '',
+    ].map(csvField).join(','))
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** One CSV line, with quoted fields. */
+function splitCsvLine(line: string): string[] {
+  const fields: string[] = []
+  let current = ''
+  let quoted = false
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index] ?? ''
+    if (quoted) {
+      if (char === '"') {
+        if (line[index + 1] === '"') { current += '"'; index += 1 } else { quoted = false }
+      } else current += char
+      continue
+    }
+    if (char === '"') { quoted = true; continue }
+    if (char === ',') { fields.push(current); current = ''; continue }
+    current += char
+  }
+  fields.push(current)
+  return fields
+}
+
+/** The verdicts a filled review sheet carries, one per row. */
+export function parseReviewCsv(text: string): { id: string; verdict: string }[] {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((line) => line.trim() !== '')
+  if (lines.length === 0) throw new Error('复核单是空的')
+  const header = splitCsvLine(lines[0] ?? '')
+  const idIndex = header.indexOf('id')
+  const verdictIndex = header.indexOf('verdict')
+  if (idIndex === -1 || verdictIndex === -1) throw new Error('复核单要有 id 列与 verdict 列')
+  return lines.slice(1).map((line) => {
+    const fields = splitCsvLine(line)
+    return { id: (fields[idIndex] ?? '').trim(), verdict: (fields[verdictIndex] ?? '').trim() }
+  })
+}
+
+/** The verdicts a human may write. */
+const VERDICTS: readonly string[] = ['对', '错', '待定']
+
+/**
+ * The agreement rate: of the rows a human judged, how many should start as the repo says.
+ *
+ * `待定` (and an empty cell) are not judgements: they stay out of the denominator, because
+ * counting an undecided row as a disagreement would quietly punish the reviewer for not finishing.
+ *
+ * An unrecognised verdict is an error, not a pending row: a typo must not become a silent verdict.
+ */
+export function reviewRate(verdicts: { id: string; verdict: string }[]): {
+  judged: number
+  agree: number
+  disagree: number
+  pending: number
+  rate: number | null
+  disagreements: { id: string; verdict: string }[]
+} {
+  let agree = 0
+  let disagree = 0
+  let pending = 0
+  const disagreements: { id: string; verdict: string }[] = []
+  for (const row of verdicts) {
+    const verdict = row.verdict.trim()
+    if (verdict === '') { pending += 1; continue }
+    if (!VERDICTS.includes(verdict)) {
+      throw new Error(`未知的复核结论「${verdict}」（行 ${row.id}）：只认 对 / 错 / 待定`)
+    }
+    if (verdict === '待定') { pending += 1; continue }
+    if (verdict === '对') { agree += 1; continue }
+    disagree += 1
+    disagreements.push({ id: row.id, verdict })
+  }
+  const judged = agree + disagree
+  return { judged, agree, disagree, pending, rate: judged === 0 ? null : agree / judged, disagreements }
+}
+
+/** The review sheet: the rows an unattended round would start, and one blank for the verdict. */
+export function renderReview(input: { result: DriftFixPlanResult }): string {
+  const rows = input.result.review
+  const lines: string[] = []
+  const asIs = rows.filter((row) => row.inAsIs).length
+  const afterFix = rows.filter((row) => row.inAfterFix).length
+  lines.push(`--- 复核单：切 auto 会起活的 ${rows.length} 行（现表 ${asIs} · 改列后 ${afterFix}）---`)
+  lines.push('复核口径：这一行该不该让无人值守的轮次起活。结论写「对」／「错」；拿不准写「待定」（不计入分母）。')
+  lines.push('')
+  for (const row of rows) {
+    lines.push(`${row.id}  ${row.title}`)
+    lines.push(`  现在会起活: ${row.inAsIs ? '是' : '否'}    改列后会起活: ${row.inAfterFix ? '是' : '否'}${row.risk ? `    [${row.risk}]` : ''}`)
+    if (row.fix) {
+      lines.push(`  漂移与改法: 列 ${row.columnKind} → 词表 ${row.proseKind}；改 ${row.fix}（${row.actionBefore} → ${row.actionAfter}）`)
+    }
+    lines.push(`  下一步：${truncate(row.nextStep, 220) || '（空）'}`)
+    lines.push('  复核：____')
+    lines.push('')
+  }
+  lines.push(`复核 ${rows.length} 行；判完把结论写进 CSV 末列，再用 --review-rate 算一致率。`)
+  return lines.join('\n')
 }
 
 /**
@@ -481,6 +672,12 @@ interface DriftFixPlanArgs {
   sheet: boolean
   baseToken?: string
   tableId?: string
+  /** Print the review sheet: the rows auto would start, with one blank for the verdict. */
+  review: boolean
+  /** Where to write the review sheet as a CSV, for a human to fill in. */
+  reviewCsv?: string
+  /** A filled review CSV to read the agreement rate from. */
+  reviewRate?: string
 }
 
 const USAGE = `usage: node scripts/drift-fix-plan.ts (--tasks-file <items.json> | --dump [<path>])
@@ -495,6 +692,10 @@ const USAGE = `usage: node scripts/drift-fix-plan.ts (--tasks-file <items.json> 
   --json                print the plan as one JSON object
   --sheet               print the handoff: one ready-to-run command per row, ordered by the harm
                         the disagreement can do (prints commands, never runs them)
+  --review               print the review sheet: the rows auto would start, with one blank for the
+                        verdict (对 / 错 / 待定)
+  --review-csv <path>    also write the review sheet as a CSV, for a human to fill in and hand back
+  --review-rate <path>   read a filled review CSV and print the agreement rate (needs no table)
   --base-token <token>  the Bitable base token for the commands (default: the dump's own manifest)
   --table-id <id>       the Bitable table id for the commands (default: the dump's own manifest)
 
@@ -517,6 +718,7 @@ export function parseArgs(argv: string[]): DriftFixPlanArgs {
     acceptMode: 'observe',
     json: false,
     sheet: false,
+    review: false,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? ''
@@ -564,6 +766,18 @@ export function parseArgs(argv: string[]): DriftFixPlanArgs {
       case '--sheet':
         options.sheet = true
         break
+      case '--review':
+        options.review = true
+        break
+      case '--review-csv':
+        options.reviewCsv = flagValue(argv, index, arg)
+        options.review = true
+        index += 1
+        break
+      case '--review-rate':
+        options.reviewRate = flagValue(argv, index, arg)
+        index += 1
+        break
       case '--base-token':
         options.baseToken = flagValue(argv, index, arg)
         index += 1
@@ -576,8 +790,23 @@ export function parseArgs(argv: string[]): DriftFixPlanArgs {
         throw new Error(`unknown argument ${arg}`)
     }
   }
-  if (!options.tasksFile && options.dump === undefined) throw new Error('need --tasks-file or --dump')
+  // `--review-rate` reads a filled sheet and needs no table: it is a question about a file.
+  if (!options.tasksFile && options.dump === undefined && options.reviewRate === undefined) {
+    throw new Error('need --tasks-file or --dump')
+  }
   return options
+}
+
+/** The agreement rate, in one block. */
+export function renderRate(rate: ReturnType<typeof reviewRate>): string {
+  const lines: string[] = []
+  lines.push(`复核 ${rate.judged + rate.pending} 行：判了 ${rate.judged} 行（对 ${rate.agree} · 错 ${rate.disagree}），待定 ${rate.pending} 行`)
+  lines.push(rate.rate === null ? '一致率：无从算起（还没有判过的行）' : `一致率：${(rate.rate * 100).toFixed(0)}%（${rate.agree}/${rate.judged}）`)
+  if (rate.disagreements.length > 0) {
+    lines.push('不一致的行：')
+    for (const row of rate.disagreements) lines.push(`  ${row.id}`)
+  }
+  return lines.join('\n')
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -592,6 +821,19 @@ async function main(argv: string[]): Promise<number> {
   if (options.help) {
     console.log(USAGE)
     return 0
+  }
+
+  // The rate is read from a filled sheet and needs no table: answer it before the source is
+  // resolved, so a reviewer can ask the question on a machine with no table configured.
+  if (options.reviewRate !== undefined) {
+    try {
+      const verdicts = parseReviewCsv(readFileSync(resolve(options.reviewRate), 'utf8'))
+      console.log(renderRate(reviewRate(verdicts)))
+      return 0
+    } catch (error) {
+      console.error(`drift-fix-plan: ${(error as Error).message}`)
+      return 2
+    }
   }
 
   // The dump is converted to the same local-json shape the source reads, so the rows the plan sees
@@ -671,8 +913,15 @@ async function main(argv: string[]): Promise<number> {
       )
       return 0
     }
+    if (options.reviewCsv !== undefined) {
+      const csvPath = resolve(options.reviewCsv)
+      writeFileSync(csvPath, writeReviewCsv(result.review), 'utf8')
+      console.log(`review sheet: ${csvPath}`)
+    }
     console.log(
-      options.sheet
+      options.review
+        ? renderReview({ result })
+        : options.sheet
         ? renderSheet({ result })
         : renderPlan({
             source: file,

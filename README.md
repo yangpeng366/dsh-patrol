@@ -426,6 +426,17 @@ column is a person's edit, and no path in this plugin writes it on its own.
 node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --sheet
 ```
 
+**The review.** Whether a row may run unattended is the one question this plugin cannot answer — only
+a person can. What it can do is make the question small: `--review` lists the rows an unattended
+round would actually start (today three, five after the column fixes), with the evidence and one
+blank for the verdict; `--review-csv` writes that sheet for filling in, and `--review-rate` reads the
+filled sheet back and prints the agreement rate.
+
+```
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --review
+node scripts/drift-fix-plan.ts --review-rate .artifacts/review-20261215.csv
+```
+
 Read more: `docs/action-drift.md`.
 
 **How instant answerability survives convergence:** `policy-audit` replays the state machine in

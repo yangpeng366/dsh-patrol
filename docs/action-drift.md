@@ -230,6 +230,48 @@ harmless: 13
 （那是人改表的文本），故那几行只给「该改哪一格 + 原文 + 另一条路」。表与库从 dump 自带的 manifest
 里读，不必手填——手填错表就写错行。
 
+### 5.4 复核单：切 auto 会起活的那几行
+
+「该不该让这一行无人值守地跑起来」是仓里答不了的问题——只有人能答。但问的**面**可以缩到最小：
+切 auto 真正会起活的行就那么几行，把它们连同证据列出来，人只标「对／错」。
+
+```
+node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --review
+```
+
+```
+--- 复核单：切 auto 会起活的 5 行（现表 3 · 改列后 5）---
+复核口径：这一行该不该让无人值守的轮次起活。结论写「对」／「错」；拿不准写「待定」（不计入分母）。
+
+recvsoUROVsJw4  DeepSeek Harness (dsh)
+  现在会起活: 否    改列后会起活: 是    [tighter-running]
+  漂移与改法: 列 unclear → 词表 repo-test；改 动作类型 := repo-test（action-unclear → admit）
+  下一步：在 runtime-concurrency 的 retried() 假时钟下补「交付失败 2s 后自动重投成功」用例
+  复核：____
+```
+
+结论写进 CSV 末列，再读回来算一致率：
+
+```bash
+node scripts/drift-fix-plan.ts --dump … --review-csv .artifacts/review-20261215.csv
+# 人填 verdict 列（对 / 错 / 待定）
+node scripts/drift-fix-plan.ts --review-rate .artifacts/review-20261215.csv
+```
+
+```
+复核 5 行：判了 3 行（对 2 · 错 1），待定 2 行
+一致率：67%（2/3）
+不一致的行：
+  recvvNWh9u3lQZ
+```
+
+两条算法口径：**「待定」与空格不进分母**（没判的不算判错，否则是拿没做完当不一致）；
+**不认识的结论是错，不是待定**（打错字不能悄悄变成一个结论，退出码 2，报出是哪一行哪个值）。
+读回一致率不需要表：它答的是一份文件的事。
+
+> **一致率这一栏现在还是空的**——标签要人给，仓里只备好了单子与算法。上面的 67% 是拿一份填好的
+> 样本走了一遍流程的演示，不是人的复核结果。
+
 ## 6. 边界
 
 - **只报不改列。** 改列只有一条路：人（或人授权的 agent）显式改那张表。本仓不回写「动作类型」，
