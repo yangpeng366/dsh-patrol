@@ -366,8 +366,8 @@ untouched — a drifted row is still judged by its column.
 The log shape is the stopped set's shape, so the audit replays one rule:
 
 ```json
-{"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"drift-set","triggerId":"drift-set","evalId":"eval_drift_set","driftEvent":"snapshot","driftCount":20,"driftFingerprint":"<sha256>"}
-{"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"patrol:rec…","recordId":"rec…","intervalMin":0,"triggerId":"trg_rec…_<hash>","evalId":"eval_…","actionDrift":{"columnKind":"repo-code","proseKind":"field-ops","proseField":"下一步","proseEvidence":"…","direction":"column-looser"},"driftEvent":"snapshot","driftCount":20,"driftFingerprint":"<sha256>"}
+{"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"drift-set","triggerId":"drift-set","evalId":"eval_drift_set","driftEvent":"snapshot","driftCount":28,"driftFingerprint":"<sha256>"}
+{"ts":"…","roundId":"rnd_…","verdict":"drift","reason":"action-column-drift","threadKey":"patrol:rec…","recordId":"rec…","intervalMin":0,"triggerId":"trg_rec…_<hash>","evalId":"eval_…","actionDrift":{"columnKind":"repo-code","proseKind":"field-ops","proseField":"下一步","proseEvidence":"…","direction":"column-looser"},"driftEvent":"snapshot","driftCount":28,"driftFingerprint":"<sha256>"}
 ```
 
 `driftEvent` is `snapshot` / `added` / `removed` / `heartbeat`. The set-level marker
@@ -379,7 +379,7 @@ is SHA-256 over rows sorted by `recordId`, each contributing `recordId` + `colum
 `policy-audit` lists the drifted rows and the set's digest:
 
 ```
-drift rows (the column disagrees with the row's own cells): 20
+drift rows (the column disagrees with the row's own cells): 28
   reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步  column-looser
 drift set: count=20 fingerprint=… lastEvent=snapshot heartbeatMatches=(n/a)
 ```
@@ -393,7 +393,7 @@ measured through the Gate's own action rule, so "this fix changes what the row d
 production code:
 
 ```
-node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo
+node scripts/drift-fix-plan.ts --dump --any-repo
 ```
 
 ```
@@ -412,7 +412,7 @@ cells are rewritten gets an `updated` line, so the log never answers a question 
 more:
 
 ```
-drift rows (the column disagrees with the row's own cells): 20
+drift rows (the column disagrees with the row's own cells): 28
   reczz28Z0KtPVs4e  column=repo-code  prose=field-ops  from=下一步  → 改 动作类型 := field-ops（plan）
 ```
 
@@ -423,17 +423,17 @@ disagreement changes no verdict come last. It prints commands and never runs the
 column is a person's edit, and no path in this plugin writes it on its own.
 
 ```
-node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --sheet
+node scripts/drift-fix-plan.ts --dump --any-repo --sheet
 ```
 
 **The review.** Whether a row may run unattended is the one question this plugin cannot answer — only
 a person can. What it can do is make the question small: `--review` lists the rows an unattended
-round would actually start (today three, five after the column fixes), with the evidence and one
+round would actually start (eight now, seven after the column fixes — nine rows on the sheet), with the evidence and one
 blank for the verdict; `--review-csv` writes that sheet for filling in, and `--review-rate` reads the
 filled sheet back and prints the agreement rate.
 
 ```
-node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --review
+node scripts/drift-fix-plan.ts --dump --any-repo --review
 node scripts/drift-fix-plan.ts --review-rate .artifacts/review-20261215.csv
 ```
 
@@ -695,14 +695,38 @@ interval and awaits the round in flight, so no write-back is lost half way
 if you no longer want the history. Tickets live in memory only, so a restart starts empty.
 
 ## Verification
+## The snapshot the numbers come from
+
+Every tally above — the drifted rows, the observed/ignored split, the switches an unattended round
+would throw — is read off one artefact: a dump of the direction table under `.artifacts/direction/`.
+A dump older than the table does not fail; it answers yesterday's question, which is harder to
+notice than a wrong number. So pulling a dump is a script, and a dump is checked before it is
+allowed to exist:
+
+```bash
+node scripts/dump-direction.ts       # .artifacts/direction/<table>_<YYYYMMDD_HHMMSS>_live.ndjson + manifest
+node scripts/dump-direction.ts --prune 3
+```
+
+Five checks have to pass, or the script exits 1 and no dump is left behind: the manifest is
+there, the row count agrees with the manifest's `records_count`, every row is a JSON object
+carrying a `record_id`, the file carries no BOM, and the manifest's `has_more` is false — one page
+is not one table.
+
+```bash
+node scripts/trigger-delta.ts --from <older.ndjson> --to <newer.ndjson> --json   # which rows moved, and in which cell
+```
+
+Read more: `docs/direction-snapshot.md`.
+
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 326 tests
+pnpm test        # vitest run — 436 tests
 pnpm build       # tsdown
 ```
 
-Current state: typecheck clean, 326 tests pass, build produces `lib/index.js` + `lib/index.d.ts`.
+Current state: typecheck clean, 436 tests pass, build produces `lib/index.js` + `lib/index.d.ts`.
 
 CI runs these four steps on every push to `main` and every pull request, on a clean `ubuntu-latest`
 runner with Node 22 (`.github/workflows/verify.yml`): `pnpm install --frozen-lockfile`, then

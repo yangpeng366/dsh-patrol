@@ -11,6 +11,17 @@
 
 ### Added
 
+- 方向表快照进仓：`scripts/dump-direction.ts` 把「项目方向」表按真时刻拉成一份可验的快照
+  （`.artifacts/direction/<表>_<YYYYMMDD_HHMMSS>_live.ndjson` + manifest），落完即验五道闸——
+  manifest 在不在、行数与 `records_count` 是否一致、每行是不是合法 JSON 且带 `record_id`、
+  文件头有没有 BOM、`has_more` 是否为 false（一页不是一张表）；任一不过即退出码 1，不留半份快照。
+  **为什么**：所有下游的数（漂移行、observed/ignored、切 auto 的开关数）都读这份转储，而它过去是
+  手敲 `lark-cli` 留下的——快照比表旧时，数字仍是「实测的」，只是量的不是今天的表，这比算错更难发现。
+  实测（2026-12-17，rev 5776，110 行）：两周多里表从 84 行长到 110 行，漂移 20 → 28 行、
+  observed 3 → 10、ignored 15 → 2（其中 4 条 `action-needs-decision` 因「动作类型」列被填上而消失）、
+  切 auto 会起活的行 3 → 8（改列后 7）；新旧两份快照的逐行差异与口径见 `docs/direction-snapshot.md`。
+  测试：全仓 436 passed（31 files），`tsc --noEmit` 零错。
+
 - 复核单：切 auto 会起活的那几行，连同证据与一格待填的结论。`scripts/drift-fix-plan.ts --review`
   只列真正会起活的行，`--review-csv` 出可填的 CSV，`--review-rate` 读回来算一致率（**不需要表**：
   它答的是一份文件的事）。方向表问的「切 auto 后开关数与人工复核一致率」——开关数已量出（3 → 5），

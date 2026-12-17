@@ -58,8 +58,10 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
 | `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；`--sheet` 另出交接单（每行一条现成命令，按危害排序）；`--review` 出复核单（切 auto 会起活的那几行 + 一格待人填的结论）；只读，不写表 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
+| `scripts/dump-direction.ts` | 拉真表出快照：`.artifacts/direction/<表>_<YYYYMMDD_HHMMSS>_live.ndjson` + manifest；落完就验（行数对账 / 每行合法 JSON 且带 record_id / 无 BOM / `has_more` 为 false），失败即退出码 1；只读 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
-| `tests/` | 21 个文件 / 299 例，钉住闸门、词表、指纹、日志、审计 |
+| `docs/direction-snapshot.md` | 快照这件事：怎么拉、验哪五道闸、新旧两份快照的实测对照（84 → 110 行）与坑 |
+| `tests/` | 31 个文件 / 436 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -67,7 +69,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（21 files / 299 tests）
+pnpm test               # vitest run（31 files / 436 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 ```
@@ -260,6 +262,20 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
   「待定」之外另有一条：**一致率这一栏在有人复核之前是空的**，仓里只备好了单子与算法——演示数字不是
   复核结果，文档里要说清。
 
+### 7.19 快照比表旧，数字就旧——它不报错，只是答旧问题
+
+- 症状：2026-12-17 用「今天的真表」重测，发现两周多的差：漂移 20 → 28 行、切 auto 的开关数 3 → 8、
+  observed 3 → 10；而仓里文档、README、命令里还钉着 11-29 那份快照的数（84 行、rev 5357）；
+- 原因：所有下游的数都读 `.artifacts/direction/*.ndjson`，但那份转储是手敲 `lark-cli` 留下的——
+  文件名带日期，内容却可能停在旧的一轮。**快照旧 ≠ 数错**：数仍是实测的，只是量的不是今天的表，
+  于是它比算错更难发现；
+- 对策：拉快照进仓（`scripts/dump-direction.ts`）——真时刻落名 `<表>_<YYYYMMDD_HHMMSS>_live`，
+  落完即验五道闸（行数与 manifest 对账 / 每行合法 JSON 且带 `record_id` / 无 BOM / `has_more` 为 false /
+  manifest 在），失败即退出码 1；命令里不写死日期，用 `--dump`（= 最新一份）；
+- 两条附带坑：**「一页」不是「一张表」**（`lark-cli` 分页没拉完时 manifest 的 `has_more=true`，
+  下游会照单全收）；**脚本入口判断写错会静默退出 0**（`import.meta.url` 在 Windows 上是
+  `file:///D:/...`，手拼 `file://D:/...` 永不匹配，于是脚本「跑过了」而什么都没做——用 `pathToFileURL()`）。
+
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后三条：
@@ -271,12 +287,14 @@ pnpm build
 node scripts/release-check.mjs
 node scripts/policy-triage-check.mjs --doc docs/policy-v4-triage.md
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261110.jsonl --json
-node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261206.jsonl   # 漂移 20 行落日志
-node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo   # 逐行给改法，并量各改法的 observed/ignored
-node scripts/local-json-round.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --log .artifacts/patrol-decisions-20261211.jsonl   # 日志里带修法
+node scripts/dump-direction.ts   # 拉今天的真表快照（最新一份；五道闸任一不过即 exit 1）
+node scripts/trigger-delta.ts --from .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --to .artifacts/direction/tbl2XGd8bO10NBY5_20261217_204608_live.ndjson --json   # 两份快照的差异（哪一行变了、哪一格变了）
+node scripts/local-json-round.ts --dump --any-repo --log .artifacts/patrol-decisions-20261206.jsonl   # 漂移行落日志（--dump 不带路径 = 最新一份快照）
+node scripts/drift-fix-plan.ts --dump --any-repo   # 逐行给改法，并量各改法的 observed/ignored
+node scripts/local-json-round.ts --dump --any-repo --log .artifacts/patrol-decisions-20261211.jsonl   # 日志里带修法
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261211.jsonl   # 漂移行直接印出「改哪一格」
-node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --sheet   # 交接单：每行一条命令，按危害排序
-node scripts/drift-fix-plan.ts --dump .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --any-repo --review-csv .artifacts/review-20261215.csv   # 复核单：切 auto 会起活的那几行
+node scripts/drift-fix-plan.ts --dump --any-repo --sheet   # 交接单：每行一条命令，按危害排序
+node scripts/drift-fix-plan.ts --dump --any-repo --review-csv .artifacts/review-20261215.csv   # 复核单：切 auto 会起活的那几行
 node scripts/drift-fix-plan.ts --review-rate .artifacts/review-20261215.csv   # 读回填好的结论，算一致率
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
 ```
