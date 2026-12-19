@@ -11,6 +11,48 @@
 
 ### Added
 
+- CI 补齐（`.github/workflows/verify.yml`）：同仓单线程演练 `node scripts/same-repo-rehearsal.ts`
+  **独立成一步**，排在 `release check` 之后——那一道门内含 `pnpm build`，构建产物在那一步产出，
+  故演练落在其后。它走 Engine 真实路径（`runRound()` → `Policy.gate()` → `Assessor.assess()` →
+  `openTicket()`），五个场景证明「一个仓一条 open Ticket」；期望末行 `scenarios=5 passed=5 failed=0`、
+  退出码 0，任一场景的 check 失败即退出码 1。步上用 `shell: bash`（`pipefail`），`tee` 留日志但不吞退出码。
+  另加**失败时上传可诊断产物**：`test` 步**同一轮**顺带开 JUnit reporter 写 `vitest-junit.xml`，
+  演练步用 `tee` 留 `same-repo-rehearsal.log`，由 `upload failure artifacts` 步（`if: failure()`、
+  `if-no-files-found: ignore`）打包上传——**不**在失败后重跑一遍测试来生成 xml：真仓用例是超时敏感的，
+  重跑可能变绿而 job 还是红的，产物会骗人。既有的 step 顺序与语义未动：无 `|| true`、
+  无 `continue-on-error`、无平台跳过。**为什么**：CI 的失败明细只在需要鉴权的 run 日志里，匿名 clone 的人
+  看不见，而 step 日志有 1 MB 上限；产物是唯一能免鉴权带走的证据。
+  附一条实测：`pnpm test -- --reporter=junit` **不生效**（pnpm 11 把 `--` 原样传给脚本，vitest 把 `--`
+  当成文件过滤器），要带 flag 只能直接 `pnpm exec vitest run --reporter=... --outputFile.junit=<path>`。
+  实测（2026-12-19 21:59，落地时的树）：演练 5 场景全 PASS、退出码 0；`pnpm test` 33 文件 / 470 例全过；
+  `pnpm typecheck` 零错；`node scripts/release-check.mjs` PASS（tarball 205448 B / 28 文件 /
+  sha256 `99201a6b01074e408e65c22ad4b81669d0719bf431910a61e52ee576a086caf5`）。
+  **留一个未结的口子**（同日 22:07 实测）：引擎给未填族也写了空集合标记（`unset-set`）之后，
+  演练变成 **3 passed / 2 failed**——演练的 `onDecision` 过滤只认 `stopped-set` / `drift-set` 两族，
+  漏了 `unset-set`，那条集合级标记漏进「逐行判决」计数里。这不是被演练的不变量破了，是两个口径差了一步，
+  修法在 `scripts/same-repo-rehearsal.ts`（过滤条件对齐引擎的三个族），见 AGENTS.md §7.24。
+  **演练已是 CI 的一步，故它一红整个 clone 就是红的**——这一条得先结掉再推。
+
+- 表体体检（只读脚本 + 报告）：`scripts/table-hygiene.ts` 量「这张方向表里哪些行没有内容、哪些行指着自己」——
+  两档合起来量「全空行」：**没填**（除 `record_id` 外 29 格一格未填）与**只剩占位**（只填了
+  「动作类型 = `unclear`」，本仓按占位不当判断，见 AGENTS.md §7.15）；另量**自指行**（文本层或父记录
+  链接层指回本行）与父记录悬空、成环。`--dump`（不带路径 = `.artifacts/direction/` 下最新一份快照）/
+  `--log` / `--json` 三种读法，**只提不删，一个字节都不写表**。
+  实测（2026-12-19 rev 5816 快照，110 行）：**3 个全空行**（2 行没填 + 1 行只剩占位）· **1 个自指行**；
+  三行今天都不进 Gate、不起活，代价在别处——「停了 90 行」这个数字会让人误读成有 90 件待恢复的活，
+  其中 3 件根本不是活。随文交付两张单子：**复核单**（7 行，待人填一格结论）与**交接单**（27 行漂移，
+  按危害排序的现成命令）。报告与单子用法：`docs/table-hygiene-20261219.md`。
+  脚本无类型门禁（只被当命令行跑、没有任何测试 import，见 AGENTS.md §7.22），改完须自己跑一次并看退出码。
+
+- 判决口径事实源：`docs/decision-reasons.md` 把决策日志里的 `verdict` 与 `reason` 收成一张表——
+  每个取值一行，写清**触发条件（一句人话）· 产出它的 file:line（含源码摘录）· 人该怎么读 · 会不会改列**。
+  起因是这些词散在四处（Gate 的拒绝码在 `src/core/policy.ts`、动作层在 `src/core/action-facts.ts`、
+  仓库事实层在 `src/core/repo-facts.ts`、集合标记在 `src/core/engine.ts`），而模型侧的理由是散文、
+  压根没有词表，于是人读日志只能猜「这条 `action-unclear` 到底要我动哪一格」。
+  文档先分清三类 reason：**Gate 拒绝**（闭集，可按 reason 聚类）、**集合标记**（三个族，先看 `triggerId`
+  区分集合级与行级）、**Assessment**（散文，不是闭集）——只有第一类成立，后两类不是缺陷是设计。
+  行号基准钉在当时的 HEAD，源码动了就以摘录为准。
+
 - 日程词表事实源：`src/core/schedule.ts` 新增「巡检间隔」的三态（`set` / `stopped` / `unset`）与两个
   reason（`schedule-stopped` / `schedule-unset`），**「显式 0 = 停跑」与「未填巡检间隔」从此在判决里
   分属两个词**。旧读法把一切非正数折成同一个 `0`，于是「21 行忘了填」与「21 行被人明确停跑」在决策
@@ -274,6 +316,24 @@
   （词表会漏判，彻底消除仍需方向表新增结构化「动作类型」列，本模块届时降级为该列的预填工具）。
 
 ### Changed
+
+- `scripts/` 层的日程判定统一到三态词表：新增 `scripts/schedule-families.ts` 作**转手层**——
+  `scheduleStateOfCell()` 把单元格原文交给 `src/core/schedule.ts` 的 `scheduleStateOf()`，
+  `scheduleFamilies()` 把行分成**停跑族**（`stopped-set` / `verdict=stopped`）与**未填族**
+  （`unset-set` / `verdict=unset`）两个族，集合 id 沿用引擎的既有约定。
+  此前 `scripts/` 里的旧折叠（`intervalMin > 0` 那一族写法）把「未填」一并算成「不跑」，
+  于是审计与交接单里**「忘了填」与「被人明确停跑」长得一模一样**，人无从知道该去补哪一格。
+  改后：`scripts/policy-audit.mjs` 的 `VERDICT_ORDER` 增 `unset`（审计两族都回放）、
+  `scripts/local-json-round.ts` 改用 `itemIsUnset()` 并把未填族交给 `engine.runRound()`、
+  `scripts/drift-fix-plan.ts` / `scripts/policy-triage-check.mjs` 不再各写一遍旧折叠，
+  `scripts/scope-audit.ts` / `scope-backfill.ts` / `trigger-delta.ts` 的「是否到期」改判
+  `scheduleState === 'set'`（只有 `set` 能到期）。实测：同一张表旧折法报 `stopped=90`，
+  按三态应是 **69 停跑 + 21 未填**。测试：新增 `tests/scripts-schedule-vocabulary.spec.ts`。
+
+- AGENTS.md / README.md 对外口径同步三态：新增 `schedule-unset` / `verdict=unset` 与两个 reason、
+  集合标记三族（`stopped-set` / `unset-set` / `drift-set`）、测试数改实测 33 文件 470 例，
+  并点明「`scripts\` 没有类型门禁」这句话只对**新写的、没人 import 的脚本**成立
+  （门禁按 import 图走，不按目录，见 AGENTS.md §7.22）。
 
 - 「停跑」从一个词变成一族：显式 `0` 仍是 `schedule-stopped`（**语义一字未动**），未填改为
   `schedule-unset`。日程层仍是闸门第一道（`src/core/policy.ts:182-183`），两条 reason **共用一条

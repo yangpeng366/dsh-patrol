@@ -64,6 +64,8 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/policy-audit.mjs` | 读回决策日志，给出 counts / wouldAccept / stopped / drift；漂移行直接印出该改哪一格 |
 | `scripts/local-json-round.ts` | 在 local-json 源上真跑一轮 Policy，算仓库事实占 `ignored` 的比例（`--any-repo` 只量事实层）；并按行列出动作层拒绝行，逐行标出 `动作类型` 是否已写过（`cellIsGap`） |
 | `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；`--sheet` 另出交接单（每行一条现成命令，按危害排序）；`--review` 出复核单（切 auto 会起活的那几行 + 一格待人填的结论）；只读，不写表 |
+| `scripts/same-repo-rehearsal.ts` | 同仓单线程演练：走 Engine 真实路径（`runRound()` → `Policy.gate()` → `Assessor.assess()` → `openTicket()`），五个场景证明「一个仓一条 open Ticket」；全 PASS 退出码 0，任一场景的 check 失败退出码 1；CI 里在 `release check` 之后独立成一步 |
+| `scripts/schedule-families.ts` | 日程三态在 `scripts/` 层的转手层：停跑族 / 未填族分列，脚本不再各写一遍 `interval <= 0` 的旧折叠 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
 | `scripts/dump-direction.ts` | 拉真表出快照：`.artifacts/direction/<表>_<YYYYMMDD_HHMMSS>_live.ndjson` + manifest；落完就验（行数对账 / 每行合法 JSON 且带 record_id / 无 BOM / `has_more` 为 false），失败即退出码 1；只读 |
 | `scripts/table-hygiene.ts` | 表体体检（只读）：哪些行没有内容（没填 / 只剩 `unclear` 占位）、哪些行指着自己（文本层 / 父记录链接层）、父记录悬空与成环；`--dump`（不带路径 = 最新一份快照）/ `--log` / `--json`；只提不删，不写表 |
@@ -73,7 +75,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
 | `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
 | `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
-| `tests/` | 32 个文件 / 456 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `tests/` | 33 个文件 / 470 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -81,10 +83,17 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（32 files / 456 tests）
+pnpm test               # vitest run（33 files / 470 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
+node scripts/same-repo-rehearsal.ts   # 同仓单线程演练：5 场景全 PASS 退出码 0，任一失败退出码 1
 ```
+
+同仓单线程演练在 CI 里的位置：`.github/workflows/verify.yml` 的 `same-repo rehearsal` 步，**排在
+`release check` 之后**（那一道门内含 `pnpm build`，构建产物在那一步产出，故演练落在其后）；
+期望输出末行是 `scenarios=5 passed=5 failed=0`，退出码 0；任一场景的 check 失败 → 退出码 1 →
+该 step 变红（步上用 `shell: bash`，`pipefail` 保证 `tee` 不吞掉退出码）。演练只走 Engine 真实路径，
+不联网、不碰多维表格、不派发、不写表。
 
 CLI（先跑 `--help` 看用法；`--source` / `--tasks-file` 亦可写作 `PATROL_SOURCE` / `PATROL_TASKS_FILE`）：
 
@@ -167,9 +176,24 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 | 2 | 参数、配置或行不存在：未知命令、缺值、未知数据源 / 身份、未知动作类型、找不到该 id、未给命令 |
 | 1 | 运行期失败（非用法类的异常） |
 
+**CI 门禁清单**（`.github/workflows/verify.yml`，Linux runner；顺序即依赖，后一步依赖前一步的产物）：
+
+| 步 | 命令 | 通过标志 |
+| --- | --- | --- |
+| `typecheck` | `pnpm typecheck` | 退出码 0（`tsc --noEmit` 零错） |
+| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 33 文件 / 470 例全过；同一轮顺带落下 `vitest-junit.xml` |
+| `decision prompt + parser` | `pnpm exec vitest run tests/parse-decision.spec.ts` | 退出码 0 |
+| `release check` | `node scripts/release-check.mjs` | 打印 `RESULT: PASS`（含 tarball 条目数 / 字节数 / sha256） |
+| `same-repo rehearsal` | `node scripts/same-repo-rehearsal.ts` | `scenarios=5 passed=5 failed=0`，退出码 0 |
+| `upload failure artifacts` | `if: failure()` 时上传 `vitest-junit.xml` + `same-repo-rehearsal.log` | 只在已红时跑，**不参与判定** |
+
+两处容易看错的地方：**`test` 步不是 `pnpm test`**（pnpm 11 把 `--` 原样传给脚本，flag 到不了
+vitest；要带 reporter 只能直接调 `pnpm exec vitest run`，见 §7.23）；**`same-repo rehearsal` 排在
+`release check` 之后**，不是随手加的一步。
+
 ## 7. 实践与调试（实测）
 
-下面二十二条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
+下面二十四条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
 
 ### 7.1 动作类型有三条写路径，漏一条闸门就形同虚设
 
@@ -390,15 +414,47 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
   [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)
   想一次性解决的：把整目录纳入门禁，别让人去记这张表。
 
+### 7.23 CI 红了只看到一行红勾，拿不到失败明细
+
+- 症状：CI 的 `test` 步红了，日志页只剩 vitest 滚到一半的输出，看不出「哪一条用例、哪个断言」；
+  想复现只能先把仓库改到同一个状态；
+- 原因：失败明细只存在于**需要鉴权**的 run 日志里，匿名 clone 的人看不见，而 step 日志还有 1 MB 上限。
+  免鉴权能读到失败用例名与断言原文的入口是 `/commits/<sha>/check-runs` →
+  `/check-runs/<id>/annotations`（§7.20 用过），但那要手工拼 URL；
+- 对策：失败时把可下载的产物传上去——`test` 步**同一轮**顺带开 JUnit reporter 写 `vitest-junit.xml`，
+  演练步用 `tee` 留 `same-repo-rehearsal.log`，两者由 `upload failure artifacts` 步（`if: failure()`、
+  `if-no-files-found: ignore`）打包上传。**不要**在失败后重跑一遍测试来生成 xml：真仓用例是超时敏感的
+  （§7.14），重跑可能变绿而 job 还是红的，产物会骗人；
+- 另一条实测：`pnpm test -- --reporter=junit` **不生效**——pnpm 11 把 `--` 原样传给脚本（命令行变成
+  `vitest run "--" "--reporter=default" ...`，vitest 把 `--` 当成文件过滤器，于是全量都跑了而 flag
+  没生效、xml 也没生成）。要带 flag 就直接
+  `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=<path>`。
+
+### 7.24 演练忽然红了：引擎多写了一条集合标记，演练没滤
+
+- 症状：`node scripts/same-repo-rehearsal.ts` 从 5 场景全 PASS 变成 **3 passed / 2 failed**，退出码 1；
+  失败的两条 check 长这样：`决策数（两行各判一次）: expected 2, actual 3`、
+  `reason 集合: expected ["repo-not-autonomous"], actual ["schedule-unset","repo-not-autonomous"]`——
+  多出来的那个 reason 是 `schedule-unset`，而**表里没有任何一行是没填巡检间隔的**；
+- 原因：引擎给**未填族**也写了空集合标记（`triggerId=unset-set`）——这是 §7.12 那条不对称该补的，
+  两族同构本就是对的。但演练的 `onDecision` 过滤只认两族（`scripts/same-repo-rehearsal.ts:122`
+  滤掉 `stopped-set` 与 `drift-set`），**没滤 `unset-set`**，于是那条集合级标记漏进了「逐行判决」计数里；
+  `tests/same-repo.spec.ts` 断言同一批数字，故它也一起红；
+- 对策：演练的过滤条件要跟引擎的**三个族**对齐（`stopped-set` / `unset-set` / `drift-set`），
+  集合级标记一律不进逐行计数——**判据是「这一行属于哪个族」，不是「这一族今天有几行」**；
+- 为什么值得单列一条：这条演练现在是 CI 的一步（§4 / §6），它一红，**整个 clone 就是红的**，
+  而红的原因在引擎与演练之间的口径差上，不在被演练的那条不变量。
+
 ### 本地自测怎么跑（仓内真实命令）
 
-Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后面的：
+Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前五条要全绿，改口径或查日志时再跑后面的：
 
 ```bash
 pnpm typecheck
 pnpm test
 pnpm build
 node scripts/release-check.mjs
+node scripts/same-repo-rehearsal.ts   # 同仓单线程演练：scenarios=5 passed=5 failed=0，退出码 0
 node scripts/policy-triage-check.mjs --doc docs/policy-v4-triage.md
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261110.jsonl --json
 node scripts/dump-direction.ts   # 拉今天的真表快照（最新一份；五道闸任一不过即 exit 1）

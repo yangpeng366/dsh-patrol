@@ -5,6 +5,10 @@
 # clone had no way to tell whether `main` was green. These jobs run the same gate on a clean Linux
 # runner: same commands, same order, no `|| true`, no `continue-on-error`, no platform skip. A red
 # step here is a red clone.
+#
+# Two steps past the gate are about diagnosis, not about the verdict: the same-repo rehearsal is a
+# second gate of its own (one repo must never hold two open Tickets), and the artifact upload runs
+# only when something has already gone red.
 name: verify
 
 on:
@@ -55,8 +59,14 @@ jobs:
       - name: typecheck
         run: pnpm typecheck
 
+      # `pnpm test` is `vitest run`, but pnpm 11 hands `--` through to the script verbatim
+      # (`vitest run "--" "--reporter=..."`), so the flags never reach vitest. Calling vitest
+      # directly is the only way to put a second reporter on the *same* run: a JUnit XML beside
+      # the console output, naming every case that failed. Re-running the suite after a failure
+      # is the alternative, and it can report green while the job is red (the real-git cases are
+      # timeout-sensitive).
       - name: test
-        run: pnpm test
+        run: pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml
 
       # The decision layer's own contract: prompt + format parser + `patrol decide`, offline and with
       # no table configured. `pnpm test` covers it too; naming the file here makes a red step point at
@@ -68,3 +78,29 @@ jobs:
       # contents, absence of clone-only material, the unpacked CLI, and version/CHANGELOG agreement.
       - name: release check
         run: node scripts/release-check.mjs
+
+      # The single-thread guarantee, rehearsed: one repo must never hold two open Tickets. It
+      # drives the real Engine path (runRound → gate → assess → openTicket) through five
+      # scenarios — same repo sequentially, same repo concurrently, after the Ticket ended, two
+      # allowlisted repos at once, and two rows outside the allowlist — and exits non-zero when
+      # any check fails. It runs after the release gate so a broken artifact is reported before
+      # the behavioural one. `shell: bash` (rather than the default `bash -e`) is what gives the
+      # step `pipefail`, so `tee` cannot swallow the script's exit code.
+      - name: same-repo rehearsal
+        shell: bash
+        run: node scripts/same-repo-rehearsal.ts | tee same-repo-rehearsal.log
+
+      # A red job should leave something behind that can be read outside the Actions UI: the
+      # JUnit XML names every case that failed, and the rehearsal log keeps its per-scenario
+      # verdicts. `if-no-files-found: ignore` keeps a missing file from turning a diagnosis into a
+      # second, unrelated failure (a red `typecheck` never reaches the test step).
+      - name: upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-failure-${{ github.run_id }}
+          path: |
+            vitest-junit.xml
+            same-repo-rehearsal.log
+          if-no-files-found: ignore
+          retention-days: 14
