@@ -122,7 +122,14 @@ function compareHashed(from: DirectionItem, to: DirectionItem, fromState: RepoSt
   const b = fingerprintParts(to, toState)
   const changed: FingerprintField[] = []
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i].value !== b[i].value) changed.push(a[i].field)
+    const left = a[i]
+    if (!left) continue
+    const right = b[i]
+    // Both sides come from `fingerprintParts()`, so they always have the same length and `right`
+    // is never missing. The guard is there for the day that stops being true: a field absent on
+    // the `to` side *is* a change (the row lost that material), so it is reported rather than
+    // skipped — and never dereferenced while `undefined`.
+    if (!right || left.value !== right.value) changed.push(left.field)
   }
   return changed
 }
