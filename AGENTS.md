@@ -5,7 +5,7 @@
 DSH Source 插件：把飞书多维表格的「项目方向」表（也支持本地 JSON）读成任务源——每个到期行变成一个
 Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后把结果写回同一张表。
 
-## 2. 六条主要思路
+## 2. 七条主要思路
 
 1. **单一词表事实源 + 四态统计。** 「动作类型」的九种取值只写在 `src/core/action-vocabulary.ts`；
    全仓只有一个读法 `readActionCell()`，一个单元格四态：`valid`（原样）、`normalized`（仅 trim +
@@ -14,9 +14,15 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 2. **非法值拒写表。** 写回一律走 `writeActionCell()`，不在集合内的值直接抛错；`patrol report
    --action-type auto` 退出码 2 且不写表；Gate 读到非法列值判 `unclear` 并拒绝，**不**退回词表
    （否则打错字会被重新读成 `repo-code`）。
-3. **停跑语义：intervalMin = 0 即 disabled。** 表的 `巡检占用` 列写明「0=禁用巡检」；
-   `itemIsDue()` 对 `intervalMin <= 0` 返回 false，不进 Gate；该行仍以 `verdict=stopped` /
-   `reason=schedule-stopped` 进决策日志，「哪些行停跑」始终是一条查询。
+3. **日程三态：显式 0 = 停跑，「未填」是可辨的第三态。** 表的 `巡检占用` 列写明「0=禁用巡检」，
+   所以**显式 `0` 仍然是停跑**（`verdict=stopped` / `reason=schedule-stopped`，那一侧一字未动）；
+   但「巡检间隔」没人填是第三态 `unset`（`verdict=unset` / `reason=schedule-unset`），不再折成
+   停跑。理由只有一句：**人忘了填 ≠ 人明确停跑**——合成一个词，日志里就分不出「该人补一格」
+   与「不用动」。三态只写在 `src/core/schedule.ts:19`（`set` / `stopped` / `unset`），两个 reason
+   只写在 `src/core/schedule.ts:22`，唯一读法是 `scheduleStateOf()`（`src/core/schedule.ts:49-53`）；
+   只有 `set` 能到期（`src/mapping.ts:282`）。停跑与未填各属一族集合
+   （`src/core/engine.ts:64` / `src/core/engine.ts:67`），「哪些行停跑」与「哪些行忘了填」从此是
+   两条查询。
 4. **三条写路径同一闸门。** `patrol report --action-type`（`src/cli.ts`）、`BitableSource.writeBack()`、
    `LocalJsonFileSource.writeBack()` 写「动作类型」列时都过同一个词表读 / 写函数——校验先于任何
    字段变更，不留半写。
@@ -40,11 +46,12 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/core/action-drift.ts` | 「动作类型」列与词表读数的分歧：只提不改，方向（放行 / 挡住 / 偏了）与人要改的地方 |
 | `src/core/drift-fix.ts` | 漂移该怎么改：两读在争「计划 / 现状 / 占位」哪一件，各自有该动的那一格；效果走 Gate 自己的准入规则量出来；修法随行写进决策日志（`actionFix`） |
 | `src/core/policy.ts` | Gate：版本化准入规则（纯代码，不调模型），拒绝理由即 reason |
+| `src/core/schedule.ts` | 日程词表事实源：三态（`set` / `stopped` / `unset`）、两个 reason（`schedule-stopped` / `schedule-unset`）、唯一读法 `scheduleStateOf()`；改停跑口径只改这里 |
 | `src/core/repo-facts.ts` | 把「仓库路径」单元格探成 `exists / kind / normalizedPath / reason` |
 | `src/core/engine.ts` | 一轮：收 Trigger → 过闸 → Assessment → 开票；开票前用当次集合重过闸 |
 | `src/core/eval.ts` | Assessment（模型侧）与 `acceptMode`（off / observe / auto） |
 | `src/core/decision-log.ts` | 决策的 append-only JSONL 审计（UTF-8 无 BOM） |
-| `src/mapping.ts` | 行 → Trigger / facts / 指纹；`itemIsDue()`、`itemIsStopped()` |
+| `src/mapping.ts` | 行 → Trigger / facts / 指纹；`itemIsDue()`、`itemIsStopped()`、`itemIsUnset()`、`itemScheduleState()` |
 | `src/source/provider.ts` | 行契约 `DirectionItem` 与 `SourceProvider`（listItems / writeBack） |
 | `src/source/bitable.ts` | 飞书多维表格源（经 `lark-cli`），含「动作类型」列的读与写 |
 | `src/source/local-json.ts` | 本地 JSON 源（可写变体 `LocalJsonFileSource`） |
@@ -59,9 +66,14 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/drift-fix-plan.ts` | 漂移修法演练：逐行给「改哪一格、改完会怎样」，并在内存里把每种改法各跑一轮，量出 observed / ignored 的变化；`--sheet` 另出交接单（每行一条现成命令，按危害排序）；`--review` 出复核单（切 auto 会起活的那几行 + 一格待人填的结论）；只读，不写表 |
 | `scripts/policy-triage-check.mjs` | 用同一份模块重算方向表，与 `docs/policy-v4-triage.md` 逐项核对 |
 | `scripts/dump-direction.ts` | 拉真表出快照：`.artifacts/direction/<表>_<YYYYMMDD_HHMMSS>_live.ndjson` + manifest；落完就验（行数对账 / 每行合法 JSON 且带 record_id / 无 BOM / `has_more` 为 false），失败即退出码 1；只读 |
+| `scripts/table-hygiene.ts` | 表体体检（只读）：哪些行没有内容（没填 / 只剩 `unclear` 占位）、哪些行指着自己（文本层 / 父记录链接层）、父记录悬空与成环；`--dump`（不带路径 = 最新一份快照）/ `--log` / `--json`；只提不删，不写表 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
 | `docs/direction-snapshot.md` | 快照这件事：怎么拉、验哪五道闸、新旧两份快照的实测对照（84 → 110 行）与坑 |
-| `tests/` | 31 个文件 / 438 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `docs/schedule-semantics-20261219.md` | 日程三态口径：显式 `0` = 停跑、「未填」= 第三态；新旧 reason 对照、今日表上的 20 / 69 / 21 实测 |
+| `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
+| `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
+| `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
+| `tests/` | 32 个文件 / 456 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -69,7 +81,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（31 files / 438 tests）
+pnpm test               # vitest run（32 files / 456 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 ```
@@ -86,6 +98,36 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 `report` 默认给「外部成就」追加一块带时间的记录，`--replace` 才覆盖；`--achievement -` 从标准输入读；
 `--action-type` 只接受九个规范取值（大小写与首尾空白会归一化，其它值直接报错、不写表）。
 
+表体体检（只读，不写表；`--dump` 不带路径 = `.artifacts/direction/` 下最新一份快照）：
+
+```bash
+node scripts/table-hygiene.ts --dump            # 没填的行 / 只剩占位的行 / 自指行 / 父记录悬空与成环
+node scripts/table-hygiene.ts --dump --log .artifacts/patrol-decisions-20261219.jsonl --json
+node scripts/table-hygiene.ts --tasks-file <path> --json   # 也可读本地 JSON 源
+```
+
+看一行落在日程三态的哪一态：
+
+```bash
+node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三句话：180 分钟 / 停跑（显式 0）/ 未填（无巡检间隔）
+```
+
+三态在决策日志里的落点分属两族：`verdict=stopped` / `reason=schedule-stopped`（显式 `0`）与
+`verdict=unset` / `reason=schedule-unset`（未填），集合标记各是 `triggerId=stopped-set` /
+`unset-set`。**注意**：审计脚本对未填族的回放是后补的——基线（`03ea1b7`）的
+`scripts/policy-audit.mjs:20` 的 `VERDICT_ORDER` 里没有 `unset`，那时「哪些行忘了填」只能从
+**生产路径**写的日志里按 `reason=schedule-unset` 查；并行改动已把 `unset` 族接上（工作树中），
+但引擎侧的空集合标记还欠着（§7.12 那条不对称）——见 §7.21。
+
+> `scripts\` **不在 `tsconfig.json` 的 include 里**（`tsconfig.json:16` 只有 `src/**/*.ts`、
+> `tests/**/*.ts`、`tsdown.config.ts`），**但 tsc 顺着 import 走，所以分两类**：**有**类型门禁的
+> 是被 `tests/` 直接或间接 import 的脚本（`local-json-round.ts` / `drift-fix-plan.ts` /
+> `schedule-families.ts` / `dump-direction.ts` / `rewrite-rehearsal.ts` / `same-repo-rehearsal.ts` /
+> `scope-audit.ts` / `scope-backfill.ts`）；**没有**类型门禁的是只被当命令行跑、没有任何测试
+> import 的脚本（`table-hygiene.ts` / `trigger-delta.ts` / `parse-decision.ts`）与全部 `.mjs`
+> （`allowJs` 默认 false）。改完没有门禁的脚本只能靠「跑一次」验证。提案见
+> [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)。
+
 ## 5. 改动规矩
 
 1. **不要引入第二份词表。** 新增动作取值只改 `src/core/action-vocabulary.ts`，并同步
@@ -96,6 +138,15 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 3. **UTF-8 无 BOM。** 源文件、决策日志、写入表的文本都不带 BOM。
 4. **提交前必跑** `pnpm typecheck` + `pnpm test` + `node scripts/release-check.mjs`，三者全绿才算完。
 5. **不要 `git commit` / `git push`。** 改动留在工作区，交由人来提交。
+6. **记住 `scripts\` 的类型门禁按 import 图走，不按目录。** `tsconfig.json:16` 的 include 只有
+   `src/**/*.ts`、`tests/**/*.ts`、`tsdown.config.ts`——`scripts\` 不在列表里，**但 tsc 顺着
+   import 走**：被 `tests/` 直接或间接 import 的脚本**有**门禁（如 `scripts/local-json-round.ts`
+   ← `tests/local-json-round.spec.ts:32`），只被当命令行跑、没人 import 的**没有**
+   （`table-hygiene.ts` / `trigger-delta.ts` / `parse-decision.ts`，以及全部 `.mjs`）。所以
+   「`scripts\` 没有类型门禁」这句话只对**新写的、没人 import 的脚本**成立：改完这类脚本
+   至少要**跑一次**（并看退出码），别把「没报错」当成「类型没问题」。怎么把 `scripts\` 整目录
+   纳入门禁是**提案**（尚未落地）：见
+   [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)。
 
 ## 6. 接口速查
 
@@ -118,7 +169,7 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 
 ## 7. 实践与调试（实测）
 
-下面十一条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
+下面二十二条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
 
 ### 7.1 动作类型有三条写路径，漏一条闸门就形同虚设
 
@@ -170,7 +221,7 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 
 ### 7.9 每轮 66 行 stopped 噪声把日志撑爆
 
-- 症状：每轮把 66 条停跑行逐行写成 `stopped`，决策日志被撑爆；原因：停跑被当成每轮重复的判决，不是一个集合的状态；对策：改成集合状态机（`src/core/engine.ts` 的 `recordStoppedSet()`）——首轮 `snapshot` 全量，变更才写 `added` / `removed`，无变化满 `stoppedHeartbeatMs`（默认 12 小时）写一条 `heartbeat`。
+- 症状：每轮把 66 条停跑行逐行写成 `stopped`，决策日志被撑爆；原因：停跑被当成每轮重复的判决，不是一个集合的状态；对策：改成集合状态机（`src/core/engine.ts:460` 的 `recordScheduleSet()`，日程拆成三态后停跑族与未填族共用它）——首轮 `snapshot` 全量，变更才写 `added` / `removed`，无变化满 `stoppedHeartbeatMs`（默认 12 小时）写一条 `heartbeat`。
 
 ### 7.10 进程重启后审计仍列着早已恢复的停跑行
 
@@ -180,14 +231,20 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 
 - 症状：重启后同一行 `停跑自` 变晚、停跑时长被算短；原因：`stoppedSince` 记本进程首见时刻，真实停跑不晚于它，故字段是上界、由此算的时长是下界，重启把它重基到较晚的快照时刻；对策：`scripts/policy-audit.mjs` 在同一份日志内对同一行保留更早的值（`earliestSince` 跨 snapshot 轮保留，只有 `removed` / `added` 才重置），不要拿清场后已丢失的 `stoppedRows` 去比。
 
-### 7.12 决策日志有两族集合标记，计数时别混
+### 7.12 决策日志有三族集合标记，计数时别混
 
 - 症状：加了漂移自检后，既有的日志断言集体多出一条记录（`records` 长度 +1），而代码一行没动那条路。
 - 原因：引擎每进程首轮除停跑集的 `triggerId=stopped-set` 标记外，还写漂移集的 `triggerId=drift-set`
-  标记；两族标记都不是「一行」，各属一族，且空集合也写 count=0 的 snapshot（重启后审计要靠它清场，
-  同 §7.10）。
-- 对策：断言行级记录时按族过滤（`triggerId !== 'stopped-set' && triggerId !== 'drift-set'`），集合级
-  断言另按 `triggerId === '<set>'` 取；只数一族时，勿拿文件总行数当该族的行数。
+  标记；日程拆成三态后又多了未填族的 `triggerId=unset-set` 标记（`src/core/engine.ts:67`）。
+  三族标记都不是「一行」，各属一族，且**停跑族与漂移族**在空集合时也写 count=0 的 snapshot
+  （重启后审计要靠它清场，同 §7.10）。
+- 对策：断言行级记录时按族过滤（`triggerId !== 'stopped-set' && triggerId !== 'unset-set' &&
+  triggerId !== 'drift-set'`），集合级断言另按 `triggerId === '<set>'` 取；只数一族时，勿拿文件
+  总行数当该族的行数。
+- **一条不对称**（`src/core/engine.ts:489`）：空集合时**只有停跑族**仍写集合标记，未填族不写
+  ——因为基线的审计不回放未填族（`scripts/policy-audit.mjs` 的 `VERDICT_ORDER` 里没有 `unset`），
+  空标记是没人读的行。**审计一旦加上未填族，必须同时补上空集合标记**，否则重启后旧的未填行
+  会一直挂着；审计侧的未填族回放已由并行改动接上（工作树中），引擎侧的空标记仍待补。
 
 ### 7.13 列值与词表读数不一致时，Gate 仍以列为准
 
@@ -288,9 +345,54 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 - **无 Linux 环境也能拿 CI 失败明细**：`/commits/<sha>/check-runs` → `/check-runs/<id>/annotations`
   （免鉴权，含失败用例名与断言原文）——本轮就是这么定位的。
 
+### 7.21 审计里「忘了填的行」不见了——脚本还停在旧折叠
+
+- 症状：跑了 `node scripts/local-json-round.ts --dump --any-repo`，决策日志里 `verdict=unset` 的行数
+  是 **0**，未填巡检间隔的那些 `record_id` **一个都没出现**——可生产路径明明会给它们各写一行；
+- 原因：生产路径已经交了未填族（`src/runner.ts:45` 筛出、`src/runner.ts:84` 交给引擎），但**测量脚本
+  还按旧折叠算**（行号取基线 `03ea1b7`）：`scripts/local-json-round.ts:414` 只筛停跑族
+  （`itemIsStopped(item)`），没把未填族交给 `engine.runRound()`；`scripts/policy-audit.mjs:20` 的
+  `VERDICT_ORDER` 里没有 `unset`，审计因此没有「未填行」这一节；`scripts/drift-fix-plan.ts:393` 仍是
+  `item.intervalMin <= 0` 的旧折法；`scripts/policy-triage-check.mjs:242` / `:252` 仍是
+  `if (!(interval > 0))`。**这是脚本的缺口，不是引擎的缺口**——引擎那一侧是对的
+  （`tests/schedule-distinguishable.spec.ts` 钉住了生产路径）；
+- 实测：`node scripts/drift-fix-plan.ts --dump --any-repo` 报 `rows=110 due=17 stopped=90 drifted=27`，
+  那个 **90** 是旧折法（未填行被算成停跑）；按三态，同一张表应是 **69 停跑 + 21 未填**
+  （`docs/schedule-semantics-20261219.md` §3）；
+- 对策：判断一行在三态中的哪一态，**一律引用 `src/core/schedule.ts:49-53` 的 `scheduleStateOf()`**，
+  不要在脚本里再写一遍 `interval <= 0` 这种旧折叠——日程词表的事实源只有那一个函数
+  （`src/mapping.ts:240-242` / `:253-255` / `:264-266` 是它的三个薄封装）。改脚本时照着
+  `src/runner.ts:45` / `:84` 的写法把未填族一起传进去；审计要加未填族的话，**必须同时补上
+  空集合标记**（同 §7.12 的那条不对称）；
+- 现状：并行改动（工作树中）已把审计与测量脚本接到未填族上——`scripts/policy-audit.mjs` 的
+  `VERDICT_ORDER` 加了 `unset`，`scripts/local-json-round.ts` 改用 `itemIsUnset()` 并把未填族交给
+  `engine.runRound()`。**引擎侧的空集合标记仍待补**（`src/core/engine.ts:489`，§7.12 那条不对称）：
+  审计一旦回放未填族而引擎不在空集合时写标记，重启后旧的未填行会一直挂着。
+
+### 7.22 「`scripts\` 没有类型门禁」这句话，只对一半脚本成立
+
+- 症状：本轮工作树里新增的 `scripts/schedule-families.ts` 报 `TS2322`
+  （`scripts/schedule-families.ts(28,3): Type 'ScheduleState | undefined' is not assignable to type
+  'ScheduleState'`），而 `tsconfig.json:16` 的 include 里明明没有 `scripts\`——「不在 include 里」
+  却照样被检查；
+- 原因：**门禁按 import 图走，不按目录**。`scripts/schedule-families.ts` 只是被
+  `scripts/local-json-round.ts:50` import 了一句，而后者被 `tests/local-json-round.spec.ts:32`
+  import —— tsc 顺着 import 图把它拉进程序，`pnpm typecheck` 当场报出这个错。**`scripts/` 不在
+  include 里 ≠ 里面的文件不被检查**；
+- 反过来也成立：只被当命令行跑、**没有任何测试 import** 的脚本确实没有门禁——
+  `scripts/table-hygiene.ts`（只 import `repo-cell-audit.mjs`）、`scripts/trigger-delta.ts`
+  （只 import `local-json-round.ts`，但没人 import 它）、`scripts/parse-decision.ts`
+  （`tests/parse-decision.spec.ts:22` 是**用子进程跑**它，不是 import），以及全部 `.mjs`
+  （`allowJs` 默认 false；`repo-cell-audit.mjs` / `repo-remote-audit.mjs` 靠旁边手写的 `.d.mts`
+  顶替，本体不被检查——见提案 §1.4）；
+- 对策：改脚本前先问一句「**有没有测试 import 它**」——有，typecheck 会替你把关；没有，就得
+  **自己跑一次**并看退出码（新脚本尤其如此）。这正是提案
+  [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)
+  想一次性解决的：把整目录纳入门禁，别让人去记这张表。
+
 ### 本地自测怎么跑（仓内真实命令）
 
-Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后三条：
+Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前四条要全绿，改口径或查日志时再跑后面的：
 
 ```bash
 pnpm typecheck
@@ -302,11 +404,15 @@ node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261110.jsonl 
 node scripts/dump-direction.ts   # 拉今天的真表快照（最新一份；五道闸任一不过即 exit 1）
 node scripts/trigger-delta.ts --from .artifacts/direction/tbl2XGd8bO10NBY5_20261129_live.ndjson --to .artifacts/direction/tbl2XGd8bO10NBY5_20261217_204608_live.ndjson --json   # 两份快照的差异（哪一行变了、哪一格变了）
 node scripts/local-json-round.ts --dump --any-repo --log .artifacts/patrol-decisions-20261206.jsonl   # 漂移行落日志（--dump 不带路径 = 最新一份快照）
-node scripts/drift-fix-plan.ts --dump --any-repo   # 逐行给改法，并量各改法的 observed/ignored
+node scripts/drift-fix-plan.ts --dump --any-repo   # 逐行给改法，并量各改法的 observed/ignored；实测报 stopped=90（旧折法），三态应为 69 停跑 + 21 未填
 node scripts/local-json-round.ts --dump --any-repo --log .artifacts/patrol-decisions-20261211.jsonl   # 日志里带修法
 node scripts/policy-audit.mjs --file .artifacts/patrol-decisions-20261211.jsonl   # 漂移行直接印出「改哪一格」
 node scripts/drift-fix-plan.ts --dump --any-repo --sheet   # 交接单：每行一条命令，按危害排序
 node scripts/drift-fix-plan.ts --dump --any-repo --review-csv .artifacts/review-20261215.csv   # 复核单：切 auto 会起活的那几行
 node scripts/drift-fix-plan.ts --review-rate .artifacts/review-20261215.csv   # 读回填好的结论，算一致率
 node src/cli.ts report <id> --stage "已实现" --action-type auto --source local-json --tasks-file <path>   # 预期 exit 2，文件不变
+node scripts/table-hygiene.ts --dump   # 表体体检：没填的行 / 只剩占位的行 / 自指行（只读，不写表）
 ```
+
+> 注意：上面带 `--log` 的 `local-json-round.ts` 跑法，**基线日志里看不到未填族**（§7.21）——
+> 那是脚本的缺口（并行改动正在补），引擎那一侧是对的。

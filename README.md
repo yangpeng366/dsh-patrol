@@ -78,7 +78,7 @@ Four rules hold it together:
 | `授权边界` | `自主` ⇒ explicit work · `需审批` ⇒ refused · `只读` ⇒ refused |
 | `协作形态` | `approve` ⇒ inferred candidate, never explicit |
 | `审批状态` | `已通过` required; `待审` / `已忽略` / `阻塞` refuse the row |
-| `巡检间隔(分钟)` | the row's own due rule · `0`/blank = 停跑 ⇒ recorded as `stopped`, never dispatched (Policy v4) |
+| `巡检间隔(分钟)` | the row's own due rule · a positive number = running · an explicit `0` = 停跑 ⇒ recorded as `verdict=stopped` / `reason=schedule-stopped` · blank, missing or not a number = 未填 ⇒ recorded as `verdict=unset` / `reason=schedule-unset` · neither state is ever dispatched |
 | `仓库路径` | the Ticket's scope, the working directory, and a probed fact: `exists` / `kind` / `normalizedPath` / `reason` (`repo-exists`, see `docs/policy-v4-triage.md` §6.1) |
 | `codex_thread_id` | the session to resume |
 | `当前阶段` | the Ticket's stage |
@@ -98,11 +98,11 @@ minimal config and the uninstall steps are in [Install & configure](#install--co
 | `baseToken` / `tableId` | — | the table to read (Bitable) |
 | `tasksFile` | — | the JSON file to read (local-json) |
 | `identity` | `user` | identity used for the Bitable read |
-| `policyVersion` | `v4` | recorded on every Mandate; v3 makes the repo allowlist fail-closed, v4 adds `schedule-stopped` |
+| `policyVersion` | `v4` | recorded on every Mandate; v3 makes the repo allowlist fail-closed, v4 adds the schedule layer (`schedule-stopped` for an explicit `0`, `schedule-unset` for an interval nobody filled in) |
 | `paused` | `false` | a paused Policy admits nothing but keeps its rules |
 | `acceptMode` | `observe` | `off` / `observe` / `auto` |
 | `decisionLogPath` | — (off) | append-only JSONL of every decision; relative paths resolve against the process working directory |
-| `stoppedHeartbeatMs` | `43200000` (12h) | while the stopped set is unchanged, write one summary line this often; `snapshot` / `added` / `removed` lines are written immediately |
+| `stoppedHeartbeatMs` | `43200000` (12h) | while a schedule set (停跑 / 未填) is unchanged, write one summary line this often; `snapshot` / `added` / `removed` lines are written immediately |
 | `driftHeartbeatMs` | `43200000` (12h) | while the action-column drift set is unchanged, write one summary line this often; `snapshot` / `added` / `removed` lines are written immediately |
 | `autonomousRepos` | `[]` | repo prefixes an unattended round may act inside; **empty refuses every row** (`repo-allowlist-unset`), and once set a row with no repo, an uncloned repo, or a repo outside every prefix is refused |
 | `allowAnyRepo` | `false` | explicit opt-in to the pre-v3 "any repo" rule, for tests and interactive callers only; never inferred from an empty `autonomousRepos` |
@@ -193,7 +193,8 @@ item schema 同源。
 2. **不替用户改表结构，也不猜词表外的取值。** 动作类型只有九种（`src/core/action-vocabulary.ts`），
    `--action-type` 给词表外的写法（`repo_code`、`Repo-Code!`）直接报错退出 2、不写表；列名映射是
    写死的（见上方 column mapping 表），新增列要改源码，不是改配置。
-3. **被 Gate 拒绝的行什么都不写。** 只读/需审批、审批状态未通过、停跑（`intervalMin=0`）、repo
+3. **被 Gate 拒绝的行什么都不写。** 只读/需审批、审批状态未通过、停跑（显式 `0`）与未填（间隔为空
+   或不是数字）、repo
    不在白名单、`下一步` 为空——这些行在 Assessment 之前就被拒，不派发也不回写；`observe` 模式下
    整轮不派发也不写回（只记录「本可以放行」）。写回只写非空字段，`--replace` 才覆盖「外部成就」旧值。
 
@@ -263,13 +264,27 @@ a shadow round back. Prefixes are compared after normalising case, separators an
 and a sibling directory (`dsh-patrol-old` next to `dsh-patrol`) is not inside the prefix.
 
 **Policy v4 reads the row's schedule.** `巡检间隔(分钟)` was the one structured fact v3 never read: in
-the 2026-11-10 log, 56 of the 68 would-accept rows carry `0` or a blank cell, which is the table's own
-way of writing 停跑 (its `巡检占用` column says `0=禁用巡检` in words). v4 refuses those rows with
-`schedule-stopped` before assessment, and refuses a row whose schedule fact is missing for the same
-reason v3 refuses an unconfigured allowlist: a forgotten setting is not a permission. `0` no longer
-means "every round". A stopped row is also no longer offered to the Gate once an hour just to be refused:
-the due filter skips it (`itemIsDue` → `false`), and the round records it as `stopped` with its
-`recordId` and the interval the table wrote, so the log still answers "which rows are stopped".
+the 2026-11-10 log, 56 of the 68 would-accept rows carry `0` or a blank cell, which the table's own
+convention read as 停跑 (its `巡检占用` column says `0=禁用巡检` in words). v4 refuses those rows before
+assessment, and refuses a row whose schedule fact is missing for the same reason v3 refuses an
+unconfigured allowlist: a forgotten setting is not a permission. `0` no longer means "every round". A
+stopped row is also no longer offered to the Gate once an hour just to be refused: the due filter skips
+it (`itemIsDue` → `false`), and the round records it with its `recordId` and the interval the table wrote,
+so the log still answers "which rows are stopped".
+
+**The schedule cell reads in three states, not one.** An explicit `0` is 停跑 — somebody wrote down "do
+not poll this row". An interval nobody filled in is a third state, `unset`, and the two are no longer
+the same word: "forgot the interval" and "deliberately parked" look identical when they share one
+reason, and they need different people to fix them. The stopped side is unchanged —
+`verdict=stopped` with `reason=schedule-stopped` — while a blank, missing or non-numeric cell is now
+`verdict=unset` with `reason=schedule-unset`. Both are refused before assessment and neither is ever
+dispatched, and each keeps its own set: "which rows are parked" and "which rows were forgotten" are two
+questions with two answers. The vocabulary lives in one place (`src/core/schedule.ts`), and
+`patrol row <id>` prints all three readings: `180 分钟`, `停跑（显式 0）`, `未填（无巡检间隔）`.
+
+Read more: [`docs/schedule-semantics-20261219.md`](docs/schedule-semantics-20261219.md) for the full
+three-state reading, and [`docs/decision-reasons.md`](docs/decision-reasons.md) for every `verdict` /
+`reason` value with the file and line that produces it.
 The same version now reads the repo cell as a fact too: `仓库路径` is parsed and
 probed (`repo-exists`: one reachable directory, or a named refusal such as `repo-missing`,
 `repo-path-ambiguous`, `repo-empty-cell`, `repo-path-unreachable`), and the Gate refuses a row whose
@@ -293,7 +308,9 @@ JSONL file — one line per decision, UTF-8 without BOM, append-only:
 ```
 
 Each line carries `ts`, `roundId`, `verdict`, `reason`, `threadKey`, `triggerId`, `evalId`,
-`recordId` and the row's own `intervalMin` (with `0` meaning 停跑), `ticketId` (when a Ticket was
+`recordId` and the row's own `intervalMin` (with `0` meaning 停跑 or 未填) plus `scheduleState`
+(`set` / `stopped` / `unset` — the two "not running" states both carry `intervalMin: 0`, so the
+number alone cannot tell them apart), `ticketId` (when a Ticket was
 opened) and `wouldAccept` (when an accept was held back for review). Set-level lines are the
 exception — the first-round `snapshot` marker and the periodic `heartbeat` carry `ts` / `roundId` /
 `verdict` / `reason` plus the aggregate `stoppedCount` and `stoppedFingerprint`, but no single row's
@@ -331,7 +348,10 @@ answers "how long has this row been parked". A row that stops, resumes and stops
 `stoppedSince` on the second `added` line; the earlier `removed` line keeps the first interval.
 
 The literal `verdict: "stopped"` and `reason: "schedule-stopped"` are unchanged, and the Policy
-v4 meaning is unchanged: none of these lines went through the Gate, the Assessor or a Ticket.
+v4 meaning is unchanged: none of these lines went through the Gate, the Assessor or a Ticket. The
+unset family is the same shape with the other two words — `verdict: "unset"`, `reason: "schedule-unset"`,
+set marker `triggerId=unset-set` — and it is a separate family on purpose: a row nobody scheduled is
+not a row somebody parked.
 The default heartbeat is **12 hours**, not 12 rounds: `roundIntervalMs` is configurable, so a
 round-based period would drift from two hours to several days. Override it with
 `stoppedHeartbeatMs` when a shorter freshness bound is needed.
@@ -486,6 +506,14 @@ stopped rows (recorded, not dispatched): 1
   #3 2026-11-10T14:33:42.921Z recStop 巡检间隔=0 停跑自=2026-11-10T14:33:42.921Z reason=schedule-stopped
 stopped set: count=1 fingerprint=<sha256> lastEvent=snapshot
 ```
+
+`policy-audit` replays the stopped set and the drift set. The unset set is a later addition: at the
+baseline commit the verdict order (`scripts/policy-audit.mjs:20`) had no `unset`, so rows whose
+interval nobody filled in were counted under `verdict` / `reason` but were not listed the way the
+stopped rows are, and you had to ask for them by `reason=schedule-unset` in the log itself. A
+parallel change now replays the unset family too; until the engine also writes that family's
+empty-set marker (see [`docs/schedule-semantics-20261219.md`](docs/schedule-semantics-20261219.md)
+§5.4), a restart can still leave stale unset rows hanging in the audit.
 
 `--json` emits the same thing as one object (`total`, `badLines`, `verdicts`, `reasons`,
 `wouldAccept`, `stopped`, `stoppedState`). `stopped` is the replayed current state, not every
@@ -682,8 +710,12 @@ read by `tests/contract.spec.ts` and `tests/schema-parity.spec.ts`, never by `li
 only file read is `../skills/<name>/SKILL.md` (`lib/index.js:886`).
 - `scripts/` holds maintainer tools (`shadow-run.mjs`, `policy-audit.mjs`, `same-repo-rehearsal.ts`,
 `repo-cell-audit.mjs`, `repo-remote-audit.mjs`, `local-json-round.ts`, `rewrite-rehearsal.ts`,
-`scope-audit.ts`, `drift-fix-plan.ts`). A packaged install has no
-`scripts/` directory, so run them from a clone.
+`scope-audit.ts`, `drift-fix-plan.ts`, `dump-direction.ts`, `trigger-delta.ts`, `table-hygiene.ts`).
+A packaged install has no `scripts/` directory, so run them from a clone. The `.ts` ones are also
+**outside the type gate**: `tsconfig.json` includes only `src/**/*.ts`, `tests/**/*.ts` and
+`tsdown.config.ts`, so a type error in a script does not turn CI red — run the script once instead of
+trusting `pnpm typecheck`. See
+[`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md).
 
 ### 6. Uninstall
 
@@ -722,11 +754,16 @@ Read more: `docs/direction-snapshot.md`.
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 438 tests
+pnpm test        # vitest run — 456 tests
 pnpm build       # tsdown
 ```
 
-Current state: typecheck clean, 438 tests pass, build produces `lib/index.js` + `lib/index.d.ts`.
+Current state: 456 tests in 32 files; build produces `lib/index.js` + `lib/index.d.ts`.
+The type gate reaches `scripts/` only through the import graph: a script that a test imports **is**
+type-checked — the in-flight `scripts/schedule-families.ts` in this tree is caught by
+`pnpm typecheck` exactly that way — while a script that is only ever run from the command line
+(`table-hygiene.ts`, `trigger-delta.ts`, `parse-decision.ts`) and every `.mjs` are not checked at
+all. See [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md).
 
 CI runs these four steps on every push to `main` and every pull request, on a clean `ubuntu-latest`
 runner with Node 22 (`.github/workflows/verify.yml`): `pnpm install --frozen-lockfile`, then
