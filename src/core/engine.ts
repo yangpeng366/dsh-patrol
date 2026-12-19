@@ -481,14 +481,13 @@ export class Engine {
     if (!set.snapshotDone) {
       set.snapshotDone = true
       // The set-level marker is written even when the set is empty: after a restart with nothing
-      // stopped, the audit must still learn that the old rows are gone.
+      // held out, the audit must still learn that the old rows are gone.
       //
-      // The unset family is the exception: the audit does not replay it (it answers "which rows
-      // are stopped"), so an empty marker would be a line nobody reads — one extra line in every
-      // round of every table. Its rows are still logged, one by one, with their own reason.
-      if (family.verdict === 'stopped' || count > 0) {
-        this.emitScheduleHeartbeat(family, roundId, count, fingerprint, 'snapshot')
-      }
+      // 两族同构：空集合也各写一条 count=0 的快照。审计如今两族都回放，这条标记有人读；
+      // 只给一族写、给另一族豁免，正是两族当初分叉的地方（未填族少了这条，重启后旧行会一直
+      // 挂在审计里）。集合 id 沿用本文件的既有约定 `<族名>-set`（`stopped-set` / `unset-set`），
+      // 不另造一套。
+      this.emitScheduleHeartbeat(family, roundId, count, fingerprint, 'snapshot')
       const rows = sortedStoppedRows(current.values())
       for (const row of rows) this.emitScheduleRow(row, family, 'snapshot', roundId, count, fingerprint)
       set.rows = current

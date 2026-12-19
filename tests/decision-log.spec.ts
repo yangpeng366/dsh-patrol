@@ -148,8 +148,9 @@ describe('DecisionLog', () => {
     const seen: string[] = []
     const engine = createEngine(config, {
       onDecision: (record) => {
-        // The set-level markers of the stopped set and the drift set are bookkeeping, not verdicts.
-        if (record.triggerId !== 'stopped-set' && record.triggerId !== 'drift-set') seen.push(record.verdict)
+        // The set-level markers of the stopped set, the unset set and the drift set are bookkeeping,
+        // not verdicts.
+        if (record.triggerId !== 'stopped-set' && record.triggerId !== 'unset-set' && record.triggerId !== 'drift-set') seen.push(record.verdict)
       },
     })
     engine.receive(trigger('trg1'))
@@ -172,7 +173,7 @@ describe('Engine + DecisionLog', () => {
     // Ignore the first round's set-level snapshot marker: this test is about per-trigger decisions.
     const records = lines(log.path)
       .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'drift-set')
+      .filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'unset-set' && record['triggerId'] !== 'drift-set')
 
     expect(records).toHaveLength(2)
     expect(records.map((record) => record['threadKey'])).toEqual(['patrol:rec1', 'patrol:rec1'])
@@ -200,7 +201,7 @@ describe('Engine + DecisionLog', () => {
     await engine.runRound(new Date('2026-11-10T01:00:00.000Z'))
     const records = lines(log.path)
       .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'drift-set')
+      .filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'unset-set' && record['triggerId'] !== 'drift-set')
     expect(records[0]!['actionSource']).toBe('column')
   })
 })

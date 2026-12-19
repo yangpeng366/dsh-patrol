@@ -38,10 +38,10 @@ function engine(options: { mode?: 'off' | 'observe' | 'auto'; collaborate?: stri
     acceptMode: options.mode ?? 'auto',
     now: () => new Date('2026-11-10T01:00:00.000Z'),
     sink: { start: (ticket, assignment) => { started.push({ ticket, assignment }) } },
-    // The first round also writes the set-level snapshot markers of the stopped set and the drift
-    // set; these tests count per-trigger verdicts.
+    // The first round also writes the set-level snapshot markers of the stopped set, the unset
+    // set and the drift set; these tests count per-trigger verdicts.
     onDecision: (decision) => {
-      if (decision.triggerId !== 'stopped-set' && decision.triggerId !== 'drift-set') decisions.push(decision.verdict)
+      if (decision.triggerId !== 'stopped-set' && decision.triggerId !== 'unset-set' && decision.triggerId !== 'drift-set') decisions.push(decision.verdict)
     },
   })
   return { instance, started, decisions }
@@ -184,7 +184,7 @@ describe('Engine rounds', () => {
       acceptMode: 'observe',
       now: () => new Date('2026-11-10T01:00:00.000Z'),
       onDecision: (decision) => {
-        if (decision.triggerId !== 'stopped-set' && decision.triggerId !== 'drift-set') records.push(decision)
+        if (decision.triggerId !== 'stopped-set' && decision.triggerId !== 'unset-set' && decision.triggerId !== 'drift-set') records.push(decision)
       },
     })
     const stoppedRow = trigger('trg-stop', { facts: { authorization: '自主', collaboration: 'sparse', approval: '已通过', priority: 'P1', fake: false, nextStepPresent: true, intervalMin: 0, repoPath: 'D:\\gitAll\\demo' } })

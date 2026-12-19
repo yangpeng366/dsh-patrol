@@ -88,9 +88,10 @@ function driftEngine(driftHeartbeatMs = 12 * 60 * 60 * 1000): { engine: Engine; 
 
 /** The set-level marker (`triggerId=drift-set`) is never counted as a row. */
 const setLevel = (records: DecisionRecord[]): DecisionRecord[] => records.filter((record) => record.triggerId === 'drift-set')
-// The stopped set has a set-level marker of its own; neither family's marker is a row of the other.
+// The stopped set and the unset set have a set-level marker of their own; no family's marker is a
+// row of another.
 const rowLevel = (records: DecisionRecord[]): DecisionRecord[] =>
-  records.filter((record) => record.triggerId !== 'drift-set' && record.triggerId !== 'stopped-set')
+  records.filter((record) => record.triggerId !== 'drift-set' && record.triggerId !== 'stopped-set' && record.triggerId !== 'unset-set')
 
 const T0 = new Date('2026-12-06T01:00:00.000Z')
 
