@@ -37,6 +37,11 @@ const OUTSIDE = 'E:\\repos\\on-site'
 const ASSESS_MS = 60
 /** Fixed clock: Ticket timestamps and round ids stay comparable between runs. */
 const NOW = new Date('2026-11-11T01:00:00.000Z')
+/**
+ * 集合级标记的 id：停跑族 / 未填族 / 漂移族，三族同构（既有约定 `<族名>-set`）。
+ * 这些是集合的记账行，不是一行真实决策，演练计数时必须排除。
+ */
+const SET_MARKER_IDS: readonly string[] = ['stopped-set', 'unset-set', 'drift-set']
 
 export interface AssessWindow {
   threadKey: string
@@ -114,12 +119,14 @@ function makeEngine(options: { assessMs?: number } = {}) {
     sink: {
       start: (ticket: Ticket, _assignment: Assignment) => { dispatches.push(ticket.id) },
     },
-    // The first round also writes a set-level stopped-set snapshot marker; the rehearsal counts
-    // per-row Gate decisions, so leave that bookkeeping line out of `decisions`.
-    // The two set-level markers (the stopped set and the drift set) are bookkeeping, not
-    // per-row Gate decisions, so they are left out of `decisions`.
+    // 集合级标记不是一行真实决策，只是「某一族集合当前是什么」的记账行；演练数的是逐行 Gate
+    // 判决，所以这些标记一律不进 `decisions`。
+    //
+    // 三族同构，各有自己的集合 id（既有约定 `<族名>-set`）：停跑族 `stopped-set`、未填族
+    // `unset-set`、漂移族 `drift-set`。空集合时各族都会写一条 count=0 的快照，漏掉一族就会把
+    // 那条记账行当成一行被拒的决策（判决数、被拒的行、reason 集合三处一起被带偏）。
     onDecision: (decision) => {
-      if (decision.triggerId !== 'stopped-set' && decision.triggerId !== 'drift-set') decisions.push(decision)
+      if (!SET_MARKER_IDS.includes(decision.triggerId)) decisions.push(decision)
     },
   })
   return { engine, decisions, windows, dispatches }
