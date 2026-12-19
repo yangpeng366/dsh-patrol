@@ -171,7 +171,7 @@ export function deltaItems(
         changed: [],
         causes: [],
         silent: [],
-        due: after.intervalMin > 0,
+        due: after.scheduleState === 'set',
         toTriggerId: triggerIdOf(after, state),
       })
       continue
@@ -203,7 +203,7 @@ export function deltaItems(
       changed,
       causes,
       silent,
-      due: after.intervalMin > 0,
+      due: after.scheduleState === 'set',
       fromTriggerId: triggerIdOf(before, fromState),
       toTriggerId: triggerIdOf(after, toState),
     })

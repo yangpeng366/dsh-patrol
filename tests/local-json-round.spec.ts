@@ -288,7 +288,7 @@ describe('runLocalJsonRound', () => {
     ])
     const result = await runLocalJsonRound({ file, anyRepo: true, now: new Date('2026-11-19T00:00:00.000Z') })
 
-    expect(result.counts).toEqual({ rows: 4, due: 3, stopped: 1, notDue: 0 })
+    expect(result.counts).toEqual({ rows: 4, due: 3, stopped: 1, unset: 0, notDue: 0 })
     expect(result.summary.evaluated).toBe(3)
     // The Accept path is a stand-in, but it must still produce one: the Gate's job is to be crossable.
     expect(result.summary.observed).toBe(1)
@@ -329,7 +329,7 @@ describe('runLocalJsonRound', () => {
       tally,
       share: repoFactShare(tally),
     })
-    expect(report).toContain('rows=1  due=1  stopped=0  not-due=0')
+    expect(report).toContain('rows=1  due=1  stopped=0  unset=0  not-due=0')
     expect(report).toContain('repo-fact blocked = 1/1 ignored = 100%')
     expect(report).toContain('row-amb  repo-path-ambiguous')
     expect(report).toContain('allowlist: (any repo: diagnostic opt-in, the allowlist layer is off)')

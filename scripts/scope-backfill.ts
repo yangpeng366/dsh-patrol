@@ -166,7 +166,7 @@ export function backfillRecords(records: readonly Record<string, unknown>[]): Ba
     return {
       id: item.id,
       title: item.title,
-      due: item.intervalMin > 0,
+      due: item.scheduleState === 'set',
       ...readBackfill(item.nextStep, item.repoPath, item.title, item.description),
     }
   })

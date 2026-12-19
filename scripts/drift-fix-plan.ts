@@ -34,10 +34,11 @@ import {
   type DriftRisk,
   type FixClass,
 } from '../src/core/drift-fix.ts'
-import { itemActionDrift, itemActionInput, itemIsDue, itemWithCell } from '../src/mapping.ts'
+import { itemActionDrift, itemActionInput, itemIsDue, itemIsStopped, itemIsUnset, itemScheduleState, itemWithCell } from '../src/mapping.ts'
 import { LocalJsonSource } from '../src/source/local-json.ts'
 import type { DirectionItem } from '../src/source/provider.ts'
 import { recordsFromDump, runLocalJsonRound, type RoundResult } from './local-json-round.ts'
+import { riskIntervalOf } from './schedule-families.ts'
 import { newestDump, parseDump } from './repo-cell-audit.mjs'
 
 /** One row's plan, as the report prints it. */
@@ -133,6 +134,8 @@ export interface DriftFixPlanResult {
   rows: number
   due: number
   stopped: number
+  /** Rows whose interval nobody filled in: not parked, just forgotten. */
+  unset: number
   drifted: number
   classes: Record<string, number>
   planRows: PlanRow[]
@@ -325,9 +328,11 @@ export async function runDriftFixPlan(options: {
         actionAfterAlternative: effect.after,
         maskedBy: '',
         nextStep: item.nextStep,
-        // The urgency is the row's own: a stopped row cannot be acted on today, however wrong its
-        // column is.
-        risk: driftRisk(analysis.drift.direction, item.intervalMin),
+        // The urgency is the row's own: a row that does not run cannot be acted on today, however
+        // wrong its column is. Whether it runs is the schedule fact source's answer
+        // (`itemScheduleState()` → `src/core/schedule.ts`), not the interval's — an unfilled
+        // interval is `unset`, not `stopped`, and both are "not running" for the risk buckets.
+        risk: driftRisk(analysis.drift.direction, riskIntervalOf(itemScheduleState(item), item.intervalMin)),
         command: plan.step.target === 'column' ? fixCommand(item.id, plan.step.value, target) : '',
         alternativeCommand: plan.alternative.target === 'column' ? fixCommand(item.id, plan.alternative.value, target) : '',
       }
@@ -390,7 +395,11 @@ export async function runDriftFixPlan(options: {
     return {
       rows: items.length,
       due: items.filter((item) => itemIsDue(item, now)).length,
-      stopped: items.filter((item) => item.intervalMin <= 0).length,
+      // 三态读法：`itemIsStopped()` / `itemIsUnset()` 都走 `src/core/schedule.ts` 的
+      // `scheduleStateOf()`。显式 `0` 是停跑，空 / 非数是没填——以前这里写的是
+      // `intervalMin <= 0`，把 21 行「忘了填」算成了「停跑」（90 vs 69）。
+      stopped: items.filter((item) => itemIsStopped(item)).length,
+      unset: items.filter((item) => itemIsUnset(item)).length,
       drifted: drifted.length,
       classes,
       planRows,
@@ -614,7 +623,7 @@ export function renderPlan(input: {
   const lines: string[] = []
   lines.push(`source: local-json  ${input.source}`)
   lines.push(`policy: ${input.policy}  acceptMode: ${input.acceptMode}  allowlist: ${input.allowlist}`)
-  lines.push(`rows=${result.rows}  due=${result.due}  stopped=${result.stopped}  drifted=${result.drifted}`)
+  lines.push(`rows=${result.rows}  due=${result.due}  stopped=${result.stopped}  unset=${result.unset}  drifted=${result.drifted}`)
   lines.push('')
   lines.push('--- per row: which cell to edit (the action layer, before → after) ---')
   lines.push(
@@ -897,6 +906,7 @@ async function main(argv: string[]): Promise<number> {
             rows: result.rows,
             due: result.due,
             stopped: result.stopped,
+            unset: result.unset,
             drifted: result.drifted,
             classes: result.classes,
             changesVerdict: result.changesVerdict,

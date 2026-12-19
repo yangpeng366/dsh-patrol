@@ -386,7 +386,7 @@ export function auditRecords(records: readonly Record<string, unknown>[]): Scope
 
 /** Every row of a dump that the scheduler would poll. */
 export function dueIds(records: readonly Record<string, unknown>[]): string[] {
-  return records.filter((record) => normalizeItem(record).intervalMin > 0).map((record) => normalizeItem(record).id)
+  return records.filter((record) => normalizeItem(record).scheduleState === 'set').map((record) => normalizeItem(record).id)
 }
 
 export function tally(readings: readonly ScopeReading[]): Record<ScopeReading['verdict'], number> {

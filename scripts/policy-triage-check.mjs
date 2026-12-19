@@ -65,6 +65,14 @@ const vocabulary = await import(new URL('../src/core/action-vocabulary.ts', impo
 })
 const { countActionCells, describeActionCells, describeActionKinds, readActionCell } = vocabulary
 
+// The schedule vocabulary, loaded from source for the same reason: the published counts have to be
+// produced by the module that reads the cell, not by a second `intervalMin <= 0` in this script.
+// `scheduleStateOfCell()` is `src/source/provider.ts`'s `readSchedule()` behind a thin door.
+const scheduleModule = await import(new URL('./schedule-families.ts', import.meta.url).href).catch((error) => {
+  throw new Error(`cannot load scripts/schedule-families.ts (needs Node >= 22.19 type stripping): ${messageOf(error)}`)
+})
+const scheduleStateOfCell = scheduleModule.scheduleStateOfCell
+
 const VERDICTS = ['auto', 'approval', 'read-only', 'excluded']
 
 const USAGE = `usage: node scripts/policy-triage-check.mjs [options]
@@ -238,8 +246,10 @@ function cell(value) {
 
 /** The structured verdict the doc's §2 口径 forces, or null when prose decides. */
 export function structuredVerdict(facts) {
-  const interval = Number(facts.intervalMin === '' ? 0 : facts.intervalMin)
-  if (!(interval > 0)) return 'excluded'
+  // 三态读法：`scheduleStateOfCell()` 走 `src/source/provider.ts` 的 `readSchedule()`，
+  // 判据只有一处。显式 `0`（停跑）与空 / 非数（未填）都不进这一轮，但它们是两件事——
+  // doc 的 `excluded` 说的是「这一行不跑」，两态都算，所以这里仍是同一个词。
+  if (scheduleStateOfCell(facts.intervalMin) !== 'set') return 'excluded'
   if (facts.nextStep === '') return 'excluded'
   if (facts.authorization === '只读') return 'read-only'
   if (facts.authorization === '需审批') return 'approval'
@@ -247,9 +257,12 @@ export function structuredVerdict(facts) {
 }
 
 /** What Policy v4 would decide for one row, mirroring the Gate's order. */
-function replayVerdict(facts) {
-  const interval = Number(facts.intervalMin === '' ? 0 : facts.intervalMin)
-  if (!(interval > 0)) return 'schedule-stopped'
+export function replayVerdict(facts) {
+  // 三态读法：显式 `0` 才是 `schedule-stopped`；没人填是 `schedule-unset`。两个 reason
+  // 住在 `src/core/schedule.ts`（`SCHEDULE_REASONS`），这里不再自己拼字符串。
+  const state = scheduleStateOfCell(facts.intervalMin)
+  if (state === 'stopped') return 'schedule-stopped'
+  if (state === 'unset') return 'schedule-unset'
   if (facts.approval === '已忽略' || facts.approval === '阻塞' || facts.approval === '待审') return `approval-${facts.approval}`
   if (facts.authorization === '只读') return 'read-only-direction'
   if (facts.authorization === '需审批') return 'needs-approval'
@@ -265,7 +278,7 @@ function replayVerdict(facts) {
  */
 export function auditTriage({ markdown, decisionsText, replayText, tableText, hasTable }) {
   const checks = []
-  const report = { repo: null, tally: null }
+  const report = { repo: null, tally: null, schedule: null }
   const record = (name, ok, detail) => checks.push({ name, ok, detail })
 
   const docRows = parseTriageRows(markdown)
@@ -315,7 +328,7 @@ export function auditTriage({ markdown, decisionsText, replayText, tableText, ha
       const forced = structuredVerdict(rowFacts)
       if (forced && forced !== row.verdict) mismatches.push(`${row.recordId}: 口径 forces ${forced}, doc says ${row.verdict}`)
       if (row.verdict === 'auto') {
-        if (!(Number(rowFacts.intervalMin) > 0)) mismatches.push(`${row.recordId}: auto on a stopped row`)
+        if (scheduleStateOfCell(rowFacts.intervalMin) !== 'set') mismatches.push(`${row.recordId}: auto on a stopped row`)
         if (rowFacts.authorization !== '自主') mismatches.push(`${row.recordId}: auto with 授权边界=${rowFacts.authorization || '(空)'}`)
         if (rowFacts.repoPath === '' || rowFacts.repoPath.startsWith('（未克隆）') || rowFacts.repoPath.startsWith('(未克隆)')) {
           mismatches.push(`${row.recordId}: auto without a local repo cell`)
@@ -325,22 +338,35 @@ export function auditTriage({ markdown, decisionsText, replayText, tableText, ha
     record('table:structure', mismatches.length === 0, mismatches.length === 0 ? 'every structured row agrees with §2' : mismatches.join(' · '))
 
     const replay = (text) => {
-      const result = { scheduleStopped: 0, wouldAccept: 0 }
+      const result = { scheduleStopped: 0, scheduleUnset: 0, scheduleHeldOut: 0, wouldAccept: 0 }
       for (const row of wouldAcceptRows(text).rows) {
         const rowFacts = facts.get(row.recordId)
         if (!rowFacts) continue
-        if (replayVerdict(rowFacts) === 'schedule-stopped') result.scheduleStopped += 1
-        else if (replayVerdict(rowFacts) === 'would-accept') result.wouldAccept += 1
+        const verdict = replayVerdict(rowFacts)
+        if (verdict === 'schedule-stopped') result.scheduleStopped += 1
+        else if (verdict === 'schedule-unset') result.scheduleUnset += 1
+        else if (verdict === 'would-accept') result.wouldAccept += 1
+        // 两族合起来 = 旧口径那一个数。doc 的 triage-summary 块记的就是这个和，
+        // 所以这个键保留下来做对照（`schedule-held-out`），免得 doc 里的数无处可去。
+        if (verdict === 'schedule-stopped' || verdict === 'schedule-unset') result.scheduleHeldOut += 1
       }
       return result
     }
     const replayMain = replay(decisionsText)
     const replaySecond = replayText === null ? null : replay(replayText)
-    derived['replay-v1-schedule-stopped'] = replayMain.scheduleStopped
+    // doc 的 `replay-v1-schedule-stopped` 是 2026-12-19 拆分**之前**的数：一个 reason 盖了
+    // 两族（显式 0 与没填），所以它等于「被日程挡下」的总数。拆分后的两个数不进 `derived`
+    // ——doc 的块里没有这两个键，多出来的键会被这一节判成「对不上」。它们在 detail 与
+    // report 里，脚本照样分得清。
+    derived['replay-v1-schedule-stopped'] = replayMain.scheduleHeldOut
     derived['replay-v1-would-accept'] = replayMain.wouldAccept
     if (replaySecond) {
-      derived['replay-v2-schedule-stopped'] = replaySecond.scheduleStopped
+      derived['replay-v2-schedule-stopped'] = replaySecond.scheduleHeldOut
       derived['replay-v2-would-accept'] = replaySecond.wouldAccept
+    }
+    report.schedule = {
+      v1: { stopped: replayMain.scheduleStopped, unset: replayMain.scheduleUnset, heldOut: replayMain.scheduleHeldOut },
+      v2: replaySecond ? { stopped: replaySecond.scheduleStopped, unset: replaySecond.scheduleUnset, heldOut: replaySecond.scheduleHeldOut } : null,
     }
 
     // 5 — repo-exists: the §6.1 table, recomputed with the Gate's own module.
@@ -502,16 +528,21 @@ export function auditTriage({ markdown, decisionsText, replayText, tableText, ha
     .map(([key, value]) => `${key}: doc ${expected[key] ?? '(absent)'}, derived ${value}`)
   const extra = Object.keys(expected).filter((key) => !(key in derived) && !(!hasTable && key.startsWith('replay-')))
   const unchecked = Object.keys(expected).filter((key) => !(key in derived) && !hasTable && key.startsWith('replay-'))
+  // The two schedule families, as the split reads them: parked on purpose, and never filled in.
+  // The doc's block predates the split, so it publishes the total; these two are the detail.
+  const scheduleDetail = report.schedule
+    ? ` | schedule: stopped ${report.schedule.v1.stopped} + unset ${report.schedule.v1.unset} = held out ${report.schedule.v1.heldOut}`
+    : ''
   record(
     'summary:counts',
     summaryBlock !== null && wrong.length === 0 && extra.length === 0,
     summaryBlock === null
       ? 'no ```triage-summary block'
       : [wrong.join(' · '), extra.length > 0 ? `unexpected keys: ${extra.join(', ')}` : '', unchecked.length > 0 ? `not checked without --table: ${unchecked.join(', ')}` : ''].filter(Boolean).join(' · ')
-        || `total ${derived.total} · auto ${counts.auto} · approval ${counts.approval} · read-only ${counts['read-only']} · excluded ${counts.excluded}`,
+        || `total ${derived.total} · auto ${counts.auto} · approval ${counts.approval} · read-only ${counts['read-only']} · excluded ${counts.excluded}${scheduleDetail}`,
   )
 
-  return { ok: checks.every((check) => check.ok), checks, counts: derived, summary: summaryBlock, repo: report.repo, tally: report.tally }
+  return { ok: checks.every((check) => check.ok), checks, counts: derived, summary: summaryBlock, repo: report.repo, tally: report.tally, schedule: report.schedule }
 }
 
 function readOrNull(path) {

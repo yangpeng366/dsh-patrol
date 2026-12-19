@@ -37,7 +37,17 @@ import { DirectionPolicy } from '../src/core/policy.ts'
 import { inspectAction, type ActionKind, type ActionSource } from '../src/core/action-facts.ts'
 import { analyseDriftFix, driftRisk, loggableFix } from '../src/core/drift-fix.ts'
 import type { Trigger } from '../src/core/model.ts'
-import { itemActionDrift, itemActionFact, itemActionInput, itemIsDue, itemIsStopped, itemToTrigger } from '../src/mapping.ts'
+import {
+  itemActionDrift,
+  itemActionFact,
+  itemActionInput,
+  itemIsDue,
+  itemIsStopped,
+  itemIsUnset,
+  itemScheduleState,
+  itemToTrigger,
+} from '../src/mapping.ts'
+import { SCHEDULE_FAMILIES, emptyScheduleSetMarker, riskIntervalOf } from './schedule-families.ts'
 import { LocalJsonSource } from '../src/source/local-json.ts'
 import type { DirectionItem } from '../src/source/provider.ts'
 
@@ -331,6 +341,8 @@ export interface RoundCounts {
   rows: number
   due: number
   stopped: number
+  /** Rows whose interval nobody filled in: not stopped, not running, and their own verdict. */
+  unset: number
   notDue: number
 }
 
@@ -413,6 +425,10 @@ export async function runLocalJsonRound(options: {
   const now = options.now ?? new Date()
   const due = items.filter((item) => itemIsDue(item, now))
   const stopped = items.filter((item) => itemIsStopped(item))
+  // 未填巡检间隔的行也不进 Gate，但它们不是「被人停掉的」——它们是「忘了填的」，
+  // 各自一个 verdict（`schedule-unset`）。读法只有一处：`itemIsUnset()` 走的是
+  // `src/core/schedule.ts` 的三态事实源（`src/mapping.ts:264`）。
+  const unset = items.filter((item) => itemIsUnset(item))
 
   // One Trigger per row, built once: the due rows are judged, the stopped ones are recorded, and
   // the drifted ones are reported. The drift check reads every row — a stopped row's column
@@ -443,26 +459,43 @@ export async function runLocalJsonRound(options: {
       due: itemIsDue(item, now),
       cls: plan.cls,
       fix: `${plan.step.field} := ${plan.step.value}`,
-      risk: driftRisk(fact.direction, item.intervalMin),
+      risk: driftRisk(fact.direction, riskIntervalOf(itemScheduleState(item), item.intervalMin)),
     })
     drift.push({
       trigger: triggerOf(item),
       drift: fact,
       fix: loggableFix(plan),
-      // The urgency is the row's own: a stopped row cannot be acted on today, however wrong its
-      // column is.
-      risk: driftRisk(fact.direction, item.intervalMin),
+      // The urgency is the row's own: a row that does not run cannot be acted on today, however
+      // wrong its column is. Whether it runs is the schedule fact source's answer, not the
+      // interval's — an unfilled interval is `unset`, not `stopped`.
+      risk: driftRisk(fact.direction, riskIntervalOf(itemScheduleState(item), item.intervalMin)),
     })
   }
 
-  const summary = await engine.runRound(now, { stopped: stopped.map((item) => triggerOf(item)), drift })
+  const summary = await engine.runRound(now, {
+    stopped: stopped.map((item) => triggerOf(item)),
+    unset: unset.map((item) => triggerOf(item)),
+    drift,
+  })
+  // An empty unset family still writes its set marker (count=0): the audit clears the family on
+  // that marker, so without it a restart would leave the old unfilled rows hanging in the audit.
+  // The engine writes the marker for a non-empty family; this is the empty half.
+  if (unset.length === 0) {
+    decisions.push(emptyScheduleSetMarker(SCHEDULE_FAMILIES.unset, summary.roundId))
+  }
 
   return {
     summary,
     decisions,
     actionRows: actionLayerRows(items, decisions),
     driftRows: driftRows.sort((a, b) => a.id.localeCompare(b.id)),
-    counts: { rows: items.length, due: due.length, stopped: stopped.length, notDue: items.length - due.length - stopped.length },
+    counts: {
+      rows: items.length,
+      due: due.length,
+      stopped: stopped.length,
+      unset: unset.length,
+      notDue: items.length - due.length - stopped.length - unset.length,
+    },
   }
 }
 
@@ -496,12 +529,12 @@ export function renderReport(input: ReportInput): string {
     ? '(any repo: diagnostic opt-in, the allowlist layer is off)'
     : input.repos.length > 0 ? input.repos.join(' | ') : '(none: every row is refused as repo-allowlist-unset)'
   lines.push(`policy: ${input.policyVersion}  acceptMode: ${input.acceptMode}  allowlist: ${allow}`)
-  lines.push(`rows=${counts.rows}  due=${counts.due}  stopped=${counts.stopped}  not-due=${counts.notDue}`)
+  lines.push(`rows=${counts.rows}  due=${counts.due}  stopped=${counts.stopped}  unset=${counts.unset}  not-due=${counts.notDue}`)
   lines.push(
     `evaluated=${summary.evaluated}  observed=${summary.observed}  ignored=${summary.ignored}  ` +
       `admitted=${summary.admitted}  unavailable=${summary.unavailable}  tickets=${summary.tickets.length}`,
   )
-  lines.push(`stopped=${summary.stopped}  action-column drift=${summary.drift}`)
+  lines.push(`stopped=${summary.stopped}  unset=${summary.unset}  action-column drift=${summary.drift}`)
   if (input.log) lines.push(`decision log: ${input.log.path} (${input.log.written} written, ${input.log.failed} failed)`)
   lines.push('--- ignored, by reason ---')
   if (input.tally.length === 0) lines.push('  (nothing was ignored)')
