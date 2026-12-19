@@ -112,11 +112,16 @@ describe('DirectionPolicy.gate', () => {
     if (!result.admissible) expect(result.reason).toBe('schedule-stopped')
   })
 
-  it('refuses a row whose schedule fact is missing, because an unstated interval is not a licence', () => {
+  // 未填 ≠ 停跑：事实里根本没有这一格，说明没有人写过，不是有人把它停了。两者的理由必须分开，
+  // 否则「忘了填」与「明确停跑」在判决里长得一样，人就不知道该去补哪一格。
+  it('refuses a row whose schedule fact is missing with schedule-unset, not with schedule-stopped', () => {
     const { intervalMin: _omitted, ...withoutInterval } = trigger().meta['facts'] as Record<string, unknown>
     const result = policy.gate(trigger({ facts: withoutInterval }), thread, [])
     expect(result.admissible).toBe(false)
-    if (!result.admissible) expect(result.reason).toBe('schedule-stopped')
+    if (!result.admissible) {
+      expect(result.reason).toBe('schedule-unset')
+      expect(result.reason).not.toBe('schedule-stopped')
+    }
   })
 
   it('admits the same row once its interval is positive again (停跑 → 恢复)', () => {

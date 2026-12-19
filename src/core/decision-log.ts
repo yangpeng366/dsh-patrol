@@ -33,6 +33,13 @@ export interface DecisionLogEntry {
   recordId?: string
   /** The row's `巡检间隔(分钟)` as the source wrote it, `0` meaning 停跑. Absent on old lines. */
   intervalMin?: number
+  /**
+   * Which schedule state the row was in: `set` / `stopped` / `unset`.
+   *
+   * `stopped` and `unset` both carry `0` as the interval, so this is what tells a reader which of
+   * the two a line is about. Absent on lines written before the two were told apart.
+   */
+  scheduleState?: DecisionRecord['scheduleState']
   /** `snapshot` / `added` / `removed` / `heartbeat`; absent on legacy stopped lines. */
   stoppedEvent?: DecisionRecord['stoppedEvent']
   /** Rows in the stopped set after the event. */
@@ -103,6 +110,7 @@ export function toDecisionLogEntry(decision: DecisionRecord, ts: Date): Decision
   if (decision.actionSource) entry.actionSource = decision.actionSource
   if (decision.recordId) entry.recordId = decision.recordId
   if (decision.intervalMin !== undefined) entry.intervalMin = decision.intervalMin
+  if (decision.scheduleState !== undefined) entry.scheduleState = decision.scheduleState
   if (decision.stoppedEvent) entry.stoppedEvent = decision.stoppedEvent
   if (decision.stoppedCount !== undefined) entry.stoppedCount = decision.stoppedCount
   if (decision.stoppedFingerprint) entry.stoppedFingerprint = decision.stoppedFingerprint

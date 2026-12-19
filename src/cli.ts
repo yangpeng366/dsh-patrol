@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { DecisionParseError, parseDecisionAnswer } from './core/decision-answer.ts'
 import { ACTION_KINDS, readActionCell } from './core/action-vocabulary.ts'
+import { itemScheduleState } from './mapping.ts'
 import { BitableSource } from './source/bitable.ts'
 import { LocalJsonFileSource } from './source/local-json.ts'
 import type { DirectionItem, SourceProvider, WriteBackField } from './source/provider.ts'
@@ -198,7 +199,7 @@ function renderRowDetail(item: DirectionItem): string {
     `待审行动: ${item.pendingAction || '（空）'}`,
     `会话: ${item.threadId ?? '（无）'}`,
     `最近执行: ${item.lastRun ?? '（无）'}`,
-    `巡检间隔: ${item.intervalMin > 0 ? `${item.intervalMin} 分钟` : '停跑（0/空）'}`,
+    `巡检间隔: ${describeSchedule(item)}`,
     `假数据: ${item.fake ? '是' : '否'}`,
     '描述:',
     item.description || '（空）',
@@ -206,6 +207,20 @@ function renderRowDetail(item: DirectionItem): string {
     item.achievement || '（空）',
   ]
   return lines.join('\n')
+}
+
+/**
+ * One `巡检间隔` cell as a person needs to read it: the interval, or why there is none.
+ *
+ * Three states, three answers. The old one-liner said "停跑（0/空）" for both a row somebody
+ * parked and a row nobody filled in — which is exactly the confusion this change removes: a
+ * forgotten interval is not a deliberate stop, and the two need different people to fix them.
+ */
+function describeSchedule(item: DirectionItem): string {
+  const state = itemScheduleState(item)
+  if (state === 'set') return `${item.intervalMin} 分钟`
+  if (state === 'stopped') return '停跑（显式 0）'
+  return '未填（无巡检间隔）'
 }
 
 /**

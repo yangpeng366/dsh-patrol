@@ -4,6 +4,8 @@
  * Deliberately the same shape as patrol-scaffold's item contract (`schemas/item.schema.json`),
  * so a source implementation can be shared between the two projects instead of forked.
  */
+import type { ScheduleState } from '../core/schedule.ts'
+
 export type Priority = 'P0' | 'P1' | 'P2'
 
 /** One direction row. */
@@ -16,11 +18,23 @@ export interface DirectionItem {
   nextStep: string
   priority: Priority
   /**
-   * Shortest polling interval in minutes. 0 means the row's schedule is stopped (停跑): the table
-   * writes 0/blank for a row it does not want polled, and its `巡检占用` column says so in words.
-   * Policy v4 refuses a stopped row with `schedule-stopped`; it never reads 0 as "every round".
+   * Shortest polling interval in minutes. 0 means the row has no positive interval: either the
+   * table wrote an explicit 0 (停跑 — its `巡检占用` column says `0=禁用巡检` in words) or nobody
+   * filled the cell in. Policy v4 refuses a stopped row with `schedule-stopped`; it never reads 0
+   * as "every round". Which of the two a 0 is, is what `scheduleState` says.
    */
   intervalMin: number
+  /**
+   * The row's schedule, as the source wrote it.
+   *
+   * This is the field that tells `stopped` (somebody wrote 0) from `unset` (the cell states no
+   * usable interval at all). `intervalMin` stays the schema's number — `0` for both — so the
+   * item contract in `schemas/item.schema.json` is untouched.
+   *
+   * `undefined` means the source did not distinguish: a non-positive `intervalMin` is then read
+   * as `stopped`, which is the pre-v5 reading and keeps hand-built rows working.
+   */
+  scheduleState?: ScheduleState
   repoPath: string
   /** Executor session id to resume, when the row has one. */
   threadId: string | null
@@ -69,19 +83,44 @@ export interface SourceProvider {
   writeBack(id: string, fields: Partial<Record<WriteBackField, string>>, signal?: AbortSignal): Promise<void>
 }
 
+/**
+ * Reads the `巡检间隔` cell into a state and a number.
+ *
+ * The old reading folded everything that was not a positive number into `0`, so a cell nobody
+ * filled in and a cell somebody wrote `0` in arrived at the Gate as the same row. They are not
+ * the same thing: `0` is the table's own "do not poll this row", while a blank cell is a
+ * forgotten setting. The state keeps the two apart; the number stays the schema's number.
+ *
+ * A cell that states something unusable (a negative number, text) is `unset` too, not `stopped`:
+ * nobody wrote "park this row", so claiming they did would be a lie in the log.
+ */
+function readSchedule(raw: unknown): { state: ScheduleState; intervalMin: number } {
+  // 缺失 / 空单元格：这一格没人写。
+  if (raw === null || raw === undefined) return { state: 'unset', intervalMin: 0 }
+  if (typeof raw === 'string' && raw.trim() === '') return { state: 'unset', intervalMin: 0 }
+  const value = Number(raw)
+  if (!Number.isFinite(value)) return { state: 'unset', intervalMin: 0 }
+  if (value > 0) return { state: 'set', intervalMin: Math.floor(value) }
+  // 显式 0：表里写明了「这行停跑」。
+  if (value === 0) return { state: 'stopped', intervalMin: 0 }
+  // 负数：写了，但不是能用的间隔——照样没填好。
+  return { state: 'unset', intervalMin: 0 }
+}
+
 /** Fills in the defaults a source may omit. */
 export function normalizeItem(raw: Record<string, unknown>): DirectionItem {
   const str = (value: unknown): string => (value === null || value === undefined ? '' : String(value))
   const priorityRaw = str(raw['priority']).trim().toUpperCase()
   const priority: Priority = priorityRaw === 'P0' || priorityRaw === 'P1' ? priorityRaw : 'P2'
-  const intervalRaw = Number(raw['intervalMin'])
+  const schedule = readSchedule(raw['intervalMin'])
   return {
     id: str(raw['id']).trim(),
     title: str(raw['title']).trim(),
     description: str(raw['description']),
     nextStep: str(raw['nextStep']).trim(),
     priority,
-    intervalMin: Number.isFinite(intervalRaw) && intervalRaw > 0 ? Math.floor(intervalRaw) : 0,
+    intervalMin: schedule.intervalMin,
+    scheduleState: schedule.state,
     repoPath: str(raw['repoPath']),
     threadId: raw['threadId'] === null || raw['threadId'] === undefined || str(raw['threadId']) === '' ? null : str(raw['threadId']),
     fake: raw['fake'] === true,

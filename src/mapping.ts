@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { DirectionFacts } from './core/policy.ts'
+import { scheduleStateOf, type ScheduleState } from './core/schedule.ts'
 import { inspectAction, type ActionFacts, type ActionField, type ActionInput } from './core/action-facts.ts'
 import { detectActionDrift, type ActionDrift } from './core/action-drift.ts'
 import { inspectRepoPath, type RepoExistsFact, type RepoInspectOptions } from './core/repo-facts.ts'
@@ -165,6 +166,10 @@ export function itemFacts(item: DirectionItem, repoExists?: RepoExistsFact, acti
     nextStepPresent: item.nextStep.trim().length > 0,
     // Structured, never derived from the prose: the Gate must not read `下一步` for keywords.
     intervalMin: item.intervalMin,
+    // And which of the three schedule states the row is in: `stopped` (somebody wrote 0) and
+    // `unset` (nobody wrote a usable interval) are different verdicts, and the Gate has to be
+    // able to tell them apart.
+    scheduleState: itemScheduleState(item),
     repoPath: item.repoPath,
     // Structured too: `仓库路径` is a cell, and "is there a repo there" is a filesystem answer.
     repoExists,
@@ -225,14 +230,39 @@ export function itemStage(item: DirectionItem): string {
 }
 
 /**
+ * The row's schedule state, as the source wrote it.
+ *
+ * One reading, so the due filter, the stopped set and the Gate cannot disagree about which rows
+ * are held out of the round. A row that does not state a state at all (a hand-built row, or one
+ * from a source that has not learned the difference yet) keeps the old reading: a non-positive
+ * interval means `stopped`.
+ */
+export function itemScheduleState(item: DirectionItem): ScheduleState {
+  return scheduleStateOf(item.intervalMin, item.scheduleState)
+}
+
+/**
  * Whether the row's schedule is stopped (停跑).
  *
- * `0` and a blank cell both normalize to `0` (`normalizeItem()` folds them), and the table's own
- * `巡检占用` column spells the convention out: `0=禁用巡检`. This is the one place that sentence
- * becomes a predicate, so the due filter and the round's log agree on which rows are stopped.
+ * Only an explicit `0` counts. The table's `巡检占用` column spells the convention out:
+ * `0=禁用巡检` — somebody wrote down that this row must not be polled. A row whose interval
+ * nobody filled in is *not* stopped (that is `itemIsUnset()`): it is a forgotten setting, and
+ * folding the two together is what made "which rows are parked" and "which rows were forgotten"
+ * the same question in the log.
  */
 export function itemIsStopped(item: DirectionItem): boolean {
-  return !(item.intervalMin > 0)
+  return itemScheduleState(item) === 'stopped'
+}
+
+/**
+ * Whether the row states no usable schedule at all (未填巡检间隔).
+ *
+ * The cell is missing, blank, or holds something that is not an interval. The row does not run —
+ * there is no clock to run on — but it is not parked either, so it gets its own verdict
+ * (`schedule-unset`) and its own place in the decision log.
+ */
+export function itemIsUnset(item: DirectionItem): boolean {
+  return itemScheduleState(item) === 'unset'
 }
 
 /**
@@ -242,9 +272,14 @@ export function itemIsStopped(item: DirectionItem): boolean {
  * Gate once an hour only to be refused as `schedule-stopped` — a refusal that changed nothing and
  * filled the decision log with noise. The row does not disappear from the log, though: the round
  * records it as `stopped` before anything is judged (`PatrolRunner.runOnce` → `Engine.runRound`).
+ *
+ * A row with no usable interval is not due either, and for a different reason: there is no
+ * interval to wait for. It is recorded as `schedule-unset` instead.
  */
 export function itemIsDue(item: DirectionItem, now: Date): boolean {
-  if (itemIsStopped(item)) return false
+  // Only a row that states a positive interval can be due. `stopped` and `unset` both mean
+  // "this round does not run this row", for different reasons and with different verdicts.
+  if (itemScheduleState(item) !== 'set') return false
   const interval = item.intervalMin
   if (!item.lastRun) return true
   const last = new Date(item.lastRun)

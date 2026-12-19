@@ -7,6 +7,7 @@
  */
 import type { Mandate, Strength, Thread, Ticket, Trigger } from './model.ts'
 import type { RepoExistsFact } from './repo-facts.ts'
+import { scheduleStateOf, SCHEDULE_REASONS, type ScheduleState } from './schedule.ts'
 import { actionRefusal, isRepoWork, type ActionFacts } from './action-facts.ts'
 import { normalizeActionKind } from './action-vocabulary.ts'
 
@@ -80,11 +81,20 @@ export interface DirectionFacts {
   nextStepPresent: boolean
   /**
    * The row's own `巡检间隔(分钟)`, exactly as the source wrote it: a positive number of minutes,
-   * or `0` when the cell is 0/blank. The table's `巡检占用` column spells the convention out
-   * ("0=禁用巡检", and resuming means writing a real interval back), so 0 is a stopped row, not
-   * "every round". Missing is read the same way as 0 — see `schedule-stopped` below.
+   * or `0` when the cell states no positive interval. The table's `巡检占用` column spells the
+   * convention out ("0=禁用巡检", and resuming means writing a real interval back), so 0 is a
+   * stopped row, not "every round".
    */
   intervalMin?: number
+  /**
+   * Which of the three schedule states the row is in, when the source could tell them apart.
+   *
+   * `stopped` is somebody's explicit `0`; `unset` is a cell nobody filled in. Both keep the row
+   * out of the round, but they are different verdicts (`schedule-stopped` / `schedule-unset`), and
+   * only the second one is something a person has to go and fix. Absent means the source did not
+   * distinguish, and the interval alone is read as before.
+   */
+  scheduleState?: ScheduleState
   /** Whether the row asks for a dry run. */
   fake: boolean
   /**
@@ -169,7 +179,8 @@ export class DirectionPolicy implements Policy {
     if (!facts) return { admissible: false, reason: 'no-direction-facts' }
     // Policy v4 reads the row's schedule before anything else: a stopped row produces no work
     // whatever its approval state says, and "why did nothing run" has exactly one first answer.
-    if (this.isStopped(facts)) return { admissible: false, reason: 'schedule-stopped' }
+    const scheduleRefusal = this.refuseSchedule(facts)
+    if (scheduleRefusal) return { admissible: false, reason: scheduleRefusal }
     if (facts.approval === '已忽略') return { admissible: false, reason: 'approval-ignored' }
     if (facts.approval === '阻塞') return { admissible: false, reason: 'approval-blocked' }
     if (facts.approval === '待审') return { admissible: false, reason: 'approval-pending' }
@@ -210,20 +221,30 @@ export class DirectionPolicy implements Policy {
   }
 
   /**
-   * Whether the row's own schedule says it is stopped (Policy v4).
+   * The schedule layer's refusal, or nothing when the row may proceed.
    *
    * `巡检间隔(分钟)` is the one structured fact the v3 gate never read, and the one the observed
    * round got wrong: 56 of the 68 would-accept rows in the 2026-11-10 log carry 0 or a blank cell,
    * which the table's own `巡检占用` column defines as 停跑 (`docs/policy-v4-triage.md` §2). Reading
    * it as "due every round" is what put rows nothing was expected from into the accept set.
    *
+   * Two refusals live here, because the table says two different things:
+   *   - an explicit `0` is a stopped row (`schedule-stopped`): somebody wrote it down.
+   *   - no usable interval at all is an unset row (`schedule-unset`): nobody wrote it down.
+   *
    * A missing fact is refused too, and not because the row is known to be stopped: an unstated
    * schedule is a forgotten setting, and v3 already established that a forgotten setting is not a
-   * permission (`repo-allowlist-unset`). The two refusals share one rule, not two.
+   * permission (`repo-allowlist-unset`). The two refusals share one rule, not two — but they do
+   * not share one reason, because a person reading the log has to be able to tell "parked on
+   * purpose" from "forgotten", and that difference is the whole point of this layer.
    */
-  private isStopped(facts: DirectionFacts): boolean {
-    const interval = facts.intervalMin
-    return typeof interval !== 'number' || !Number.isFinite(interval) || interval <= 0
+  private refuseSchedule(facts: DirectionFacts): string | undefined {
+    // One rule, shared with the mapping layer (`scheduleStateOf()`): the interval decides whether
+    // the row runs, and the stated state only tells "stopped" from "unset".
+    const state = scheduleStateOf(facts.intervalMin, facts.scheduleState)
+    if (state === 'set') return undefined
+    if (state === 'unset') return SCHEDULE_REASONS.unset
+    return SCHEDULE_REASONS.stopped
   }
 
   /**

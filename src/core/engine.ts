@@ -11,6 +11,7 @@ import { driftFingerprintOf, type ActionDrift } from './action-drift.ts'
 import type { ActionFix, DriftRisk } from './drift-fix.ts'
 import type { Assignment, Mandate, Strength, Thread, Ticket, TicketEndBy, Trigger, TriggerDisposition } from './model.ts'
 import type { Policy } from './policy.ts'
+import { SCHEDULE_REASONS, type ScheduleReason, type ScheduleState } from './schedule.ts'
 import { itemScope } from '../mapping.ts'
 import { createHash } from 'node:crypto'
 
@@ -43,6 +44,35 @@ interface StoppedRowState {
   stoppedSince: string
 }
 
+/**
+ * One family of rows the schedule keeps out of a round.
+ *
+ * `stopped` is somebody's explicit `0`; `unset` is a cell nobody filled in. They are the same
+ * kind of fact with different reasons, and each family keeps its own set, its own marker id and
+ * its own verdict.
+ */
+interface ScheduleFamily {
+  /** The set-level marker's trigger id: the audit's family key. */
+  setId: string
+  /** The verdict every line of the family carries. */
+  verdict: 'stopped' | 'unset'
+  /** The reason every line of the family carries. */
+  reason: ScheduleReason
+}
+
+/** The stopped family: the table wrote `0`, so the row is parked on purpose. */
+const STOPPED_FAMILY: ScheduleFamily = { setId: 'stopped-set', verdict: 'stopped', reason: SCHEDULE_REASONS.stopped }
+
+/** The unset family: nobody filled the interval in, so the row was never parked. */
+const UNSET_FAMILY: ScheduleFamily = { setId: 'unset-set', verdict: 'unset', reason: SCHEDULE_REASONS.unset }
+
+/** The state of one schedule family: which rows are in it, and when it was last refreshed. */
+class ScheduleSetState {
+  rows = new Map<string, StoppedRowState>()
+  snapshotDone = false
+  heartbeatAt = 0
+}
+
 /** One drifted row: its identity, its Trigger, and the disagreement between the two readings. */
 interface DriftRowState {
   /** `recordId` when supplied; the thread key is the stable fallback. */
@@ -73,10 +103,13 @@ export interface DecisionRecord {
   triggerId: string
   /**
    * `stopped` is the one verdict the Engine reaches without judging the row: its schedule is
-   * stopped (巡检间隔 0/空), so it never enters the Gate's assessment path. The record exists so
+   * stopped (巡检间隔 0), so it never enters the Gate's assessment path. The record exists so
    * "which rows are stopped, and why did nothing run" stays answerable from the log.
+   *
+   * `unset` is its sibling: the row states no usable interval at all (巡检间隔 未填), so it does
+   * not run either — but it was never parked on purpose, and a person has to go and fill it in.
    */
-  verdict: 'ignored' | 'unavailable' | 'admitted' | 'observed' | 'stopped' | 'drift'
+  verdict: 'ignored' | 'unavailable' | 'admitted' | 'observed' | 'stopped' | 'unset' | 'drift'
   reason: string
   /**
    * Where the action verdict came from: the `动作类型` column or the word list. Present whenever the
@@ -93,6 +126,13 @@ export interface DecisionRecord {
    * reading of it: a `stopped` record says `0` here, a running row says its real interval.
    */
   intervalMin?: number
+  /**
+   * Which schedule state the row is in: `set` / `stopped` / `unset`.
+   *
+   * `stopped` and `unset` both carry `0` as the interval, so the number alone cannot say which
+   * one this row is — that is what this field is for.
+   */
+  scheduleState?: ScheduleState
   /**
    * A `stopped` line is either a row-state event or the periodic set heartbeat. `removed`
    * means the row left the stopped set; the verdict still names the state family the line is
@@ -159,10 +199,18 @@ export interface DriftRow {
 
 export interface RoundInput {
   /**
-   * Rows whose schedule is stopped (巡检间隔 0/空). Deliberately *not* received as pending
+   * Rows whose schedule is stopped (巡检间隔 0). Deliberately *not* received as pending
    * Triggers: they get a `stopped` record and a count, and never touch the Assessor.
    */
   stopped?: readonly Trigger[]
+  /**
+   * Rows that state no usable interval at all (巡检间隔 未填).
+   *
+   * The same shape as the stopped rows and for the same reason — no work this round, no Assessor
+   * — but a different verdict and a different reason, so "parked on purpose" and "forgotten"
+   * stay apart in the log.
+   */
+  unset?: readonly Trigger[]
   /**
    * Rows whose `动作类型` column disagrees with the row's own cells.
    *
@@ -185,6 +233,8 @@ export interface RoundSummary {
   unavailable: number
   /** Rows whose schedule is stopped this round: visible, never assessed, never dispatched. */
   stopped: number
+  /** Rows that state no usable interval this round: visible, never assessed, never dispatched. */
+  unset: number
   /** Rows whose `动作类型` column disagrees with their own cells. Reported, never acted on. */
   drift: number
   tickets: string[]
@@ -217,9 +267,8 @@ export class Engine {
   private readonly stoppedHeartbeatMs: number
   private readonly driftHeartbeatMs: number
   private readonly sink: AssignmentSink | undefined
-  private stoppedRows = new Map<string, StoppedRowState>()
-  private stoppedSnapshotDone = false
-  private stoppedHeartbeatAt = 0
+  private readonly stoppedSet = new ScheduleSetState()
+  private readonly unsetSet = new ScheduleSetState()
   private driftRows = new Map<string, DriftRowState>()
   private driftSnapshotDone = false
   private driftHeartbeatAt = 0
@@ -285,8 +334,9 @@ export class Engine {
    */
   async runRound(now: Date = this.now(), input: RoundInput = {}): Promise<RoundSummary> {
     const roundId = this.nextRoundId(now)
-    const summary: RoundSummary = { roundId, evaluated: 0, admitted: 0, observed: 0, ignored: 0, unavailable: 0, stopped: 0, drift: 0, tickets: [] }
-    this.recordStoppedSet(now, roundId, input.stopped ?? [], summary)
+    const summary: RoundSummary = { roundId, evaluated: 0, admitted: 0, observed: 0, ignored: 0, unavailable: 0, stopped: 0, unset: 0, drift: 0, tickets: [] }
+    this.recordScheduleSet(this.stoppedSet, STOPPED_FAMILY, now, roundId, input.stopped ?? [], summary)
+    this.recordScheduleSet(this.unsetSet, UNSET_FAMILY, now, roundId, input.unset ?? [], summary)
     // The drift set is recorded next and changes nothing: the Gate below still judges every row by
     // its `动作类型` column. The drift lines exist so the disagreement is visible in the log.
     this.recordDriftSet(now, roundId, input.drift ?? [], summary)
@@ -399,61 +449,80 @@ export class Engine {
   }
 
   /**
-   * Records the stopped set as a small state machine: a full snapshot on the first round, then
-   * one line per added/removed row, and one heartbeat while the set is unchanged. Every line keeps
-   * the Policy's own `schedule-stopped` reason; no Gate, Assessor or Ticket is involved.
+   * Records one schedule family as a small state machine: a full snapshot on the first round, then
+   * one line per added/removed row, and one heartbeat while the set is unchanged.
+   *
+   * Two families run through this one method — the stopped rows and the unset rows — because they
+   * are the same kind of fact (rows the schedule keeps out of the round) with different reasons.
+   * Every line carries the family's own reason, so a reader can tell "parked on purpose" from
+   * "forgotten" without joining anything.
    */
-  private recordStoppedSet(now: Date, roundId: string, triggers: readonly Trigger[], summary: RoundSummary): void {
+  private recordScheduleSet(
+    set: ScheduleSetState,
+    family: ScheduleFamily,
+    now: Date,
+    roundId: string,
+    triggers: readonly Trigger[],
+    summary: RoundSummary,
+  ): void {
     const current = new Map<string, StoppedRowState>()
     for (const trigger of triggers) {
-      const row = this.stoppedStateOf(trigger, now)
+      const row = this.scheduleStateOf(set, trigger, now)
       current.set(row.key, row)
     }
     const count = current.size
     const fingerprint = stoppedFingerprintOf(current.values())
-    summary.stopped = count
+    if (family.verdict === 'stopped') summary.stopped = count
+    else summary.unset = count
     for (const row of current.values()) {
-      this.dispositions.set(row.trigger.id, { state: 'evaluated', decision: 'stopped' })
+      this.dispositions.set(row.trigger.id, { state: 'evaluated', decision: family.verdict })
     }
 
-    if (!this.stoppedSnapshotDone) {
-      this.stoppedSnapshotDone = true
+    if (!set.snapshotDone) {
+      set.snapshotDone = true
       // The set-level marker is written even when the set is empty: after a restart with nothing
       // stopped, the audit must still learn that the old rows are gone.
-      this.emitStoppedHeartbeat(roundId, count, fingerprint, 'snapshot')
+      //
+      // The unset family is the exception: the audit does not replay it (it answers "which rows
+      // are stopped"), so an empty marker would be a line nobody reads — one extra line in every
+      // round of every table. Its rows are still logged, one by one, with their own reason.
+      if (family.verdict === 'stopped' || count > 0) {
+        this.emitScheduleHeartbeat(family, roundId, count, fingerprint, 'snapshot')
+      }
       const rows = sortedStoppedRows(current.values())
-      for (const row of rows) this.emitStoppedRow(row, 'snapshot', roundId, count, fingerprint)
-      this.stoppedRows = current
-      this.stoppedHeartbeatAt = now.getTime()
+      for (const row of rows) this.emitScheduleRow(row, family, 'snapshot', roundId, count, fingerprint)
+      set.rows = current
+      set.heartbeatAt = now.getTime()
       return
     }
 
-    const added = sortedStoppedRows([...current.values()].filter((row) => !this.stoppedRows.has(row.key)))
-    const removed = sortedStoppedRows([...this.stoppedRows.values()].filter((row) => !current.has(row.key)))
-    this.stoppedRows = current
+    const added = sortedStoppedRows([...current.values()].filter((row) => !set.rows.has(row.key)))
+    const removed = sortedStoppedRows([...set.rows.values()].filter((row) => !current.has(row.key)))
+    set.rows = current
     if (added.length > 0 || removed.length > 0) {
-      for (const row of added) this.emitStoppedRow(row, 'added', roundId, count, fingerprint)
-      for (const row of removed) this.emitStoppedRow(row, 'removed', roundId, count, fingerprint)
-      this.stoppedHeartbeatAt = now.getTime()
+      for (const row of added) this.emitScheduleRow(row, family, 'added', roundId, count, fingerprint)
+      for (const row of removed) this.emitScheduleRow(row, family, 'removed', roundId, count, fingerprint)
+      set.heartbeatAt = now.getTime()
       return
     }
 
-    if (count > 0 && now.getTime() - this.stoppedHeartbeatAt >= this.stoppedHeartbeatMs) {
-      this.emitStoppedHeartbeat(roundId, count, fingerprint)
-      this.stoppedHeartbeatAt = now.getTime()
+    if (count > 0 && now.getTime() - set.heartbeatAt >= this.stoppedHeartbeatMs) {
+      this.emitScheduleHeartbeat(family, roundId, count, fingerprint)
+      set.heartbeatAt = now.getTime()
     }
   }
 
   /** A row already in the set keeps its first-seen time; a new one starts at this round. */
-  private stoppedStateOf(trigger: Trigger, now: Date): StoppedRowState {
+  private scheduleStateOf(set: ScheduleSetState, trigger: Trigger, now: Date): StoppedRowState {
     const row = this.rowOf(trigger)
     const key = row.recordId ?? trigger.threadKey
-    const stoppedSince = this.stoppedRows.get(key)?.stoppedSince ?? now.toISOString()
+    const stoppedSince = set.rows.get(key)?.stoppedSince ?? now.toISOString()
     return { key, trigger, ...row, stoppedSince }
   }
 
-  private emitStoppedRow(
+  private emitScheduleRow(
     row: StoppedRowState,
+    family: ScheduleFamily,
     event: Exclude<StoppedEvent, 'heartbeat'>,
     roundId: string,
     count: number,
@@ -464,8 +533,8 @@ export class Engine {
       evalId: evalIdOf(row.trigger.id),
       threadKey: row.trigger.threadKey,
       triggerId: row.trigger.id,
-      verdict: 'stopped',
-      reason: 'schedule-stopped',
+      verdict: family.verdict,
+      reason: family.reason,
       actionSource: actionSourceOf(row.trigger),
       ...this.rowOf(row.trigger),
       stoppedEvent: event,
@@ -475,7 +544,8 @@ export class Engine {
     })
   }
 
-  private emitStoppedHeartbeat(
+  private emitScheduleHeartbeat(
+    family: ScheduleFamily,
     roundId: string,
     count: number,
     fingerprint: string,
@@ -483,11 +553,11 @@ export class Engine {
   ): void {
     this.onDecision?.({
       roundId,
-      evalId: 'eval_stopped_set',
-      threadKey: 'stopped-set',
-      triggerId: 'stopped-set',
-      verdict: 'stopped',
-      reason: 'schedule-stopped',
+      evalId: `eval_${family.setId.replace(/-/g, '_')}`,
+      threadKey: family.setId,
+      triggerId: family.setId,
+      verdict: family.verdict,
+      reason: family.reason,
       stoppedEvent: event,
       stoppedCount: count,
       stoppedFingerprint: fingerprint,
@@ -609,13 +679,15 @@ export class Engine {
   }
 
   /** The row identity a decision carries: record id and the interval exactly as the source wrote it. */
-  private rowOf(trigger: Trigger): { recordId?: string; intervalMin?: number } {
+  private rowOf(trigger: Trigger): { recordId?: string; intervalMin?: number; scheduleState?: ScheduleState } {
     const itemId = trigger.meta['itemId']
-    const facts = trigger.meta['facts'] as { intervalMin?: unknown } | undefined
+    const facts = trigger.meta['facts'] as { intervalMin?: unknown; scheduleState?: unknown } | undefined
     const interval = facts?.intervalMin
-    const row: { recordId?: string; intervalMin?: number } = {}
+    const state = facts?.scheduleState
+    const row: { recordId?: string; intervalMin?: number; scheduleState?: ScheduleState } = {}
     if (typeof itemId === 'string' && itemId !== '') row.recordId = itemId
     if (typeof interval === 'number' && Number.isFinite(interval)) row.intervalMin = interval
+    if (state === 'set' || state === 'stopped' || state === 'unset') row.scheduleState = state
     return row
   }
 

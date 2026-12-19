@@ -8,7 +8,7 @@ import { Engine, type DriftRow, type RoundSummary } from './core/engine.ts'
 import type { Dispatcher } from './dispatch.ts'
 import type { Trigger } from './core/model.ts'
 import { analyseDriftFix, driftRisk, loggableFix } from './core/drift-fix.ts'
-import { itemActionDrift, itemActionInput, itemIsDue, itemIsStopped, itemToTrigger } from './mapping.ts'
+import { itemActionDrift, itemActionInput, itemIsDue, itemIsStopped, itemIsUnset, itemToTrigger } from './mapping.ts'
 import type { DirectionItem, SourceProvider } from './source/provider.ts'
 
 export interface RunnerOptions {
@@ -39,6 +39,10 @@ export class PatrolRunner {
     // each one as `stopped` (with its record id and the interval the table wrote) instead of
     // sending it through the Gate to be refused once an hour.
     const stopped = items.filter((item) => itemIsStopped(item))
+    // The rows whose interval nobody filled in are not due either, but they are not stopped
+    // either: they get their own verdict (`schedule-unset`), so "forgotten" and "parked on
+    // purpose" stay two questions instead of one.
+    const unset = items.filter((item) => itemIsUnset(item))
 
     // One Trigger per row, built once: the due rows are judged, the stopped ones are recorded,
     // and the drifted ones are reported. The drift check reads every row of the table — a
@@ -77,6 +81,7 @@ export class PatrolRunner {
 
     const summary = await this.options.engine.runRound(now, {
       stopped: stopped.map((item) => triggerOf(item)),
+      unset: unset.map((item) => triggerOf(item)),
       drift,
     })
 

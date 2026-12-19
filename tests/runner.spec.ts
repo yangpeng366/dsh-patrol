@@ -102,13 +102,13 @@ describe('PatrolRunner', () => {
     expect(String(row['achievement'])).toMatch(/^logged tkt_/)
   })
 
-  it('records every stopped row as `stopped` and assesses none of them', async () => {
+  it('records every held-out row and assesses none of them, telling 停跑 apart from 未填', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-patrol-stopped-'))
     const file = join(dir, 'tasks.json')
-    // A table of nothing but stopped rows: two write `0`, one leaves 巡检间隔 blank (the table's own
-    // convention says both mean 停跑). This is the 口径 self-check: with the due filter no longer
-    // reading 0 as 60 minutes, each row must still land in the decision log — as `stopped`, once,
-    // with its record id and the interval the table wrote — and the Assessor must never be called.
+    // A table of nothing but held-out rows: two write `0`（ somebody 明确停跑），one leaves 巡检间隔
+    // blank（没人填过）。旧读法把两者折成同一个 0，于是「忘了填」与「明确停跑」在判决里长得一样；
+    // 现在两族各自一条：显式 0 记 `schedule-stopped`，未填记 `schedule-unset`。每行都得进判决日志，
+    // 且 Assessor 一次都不能被叫到。
     await writeFile(file, JSON.stringify([
       { id: 'rec-stop-1', title: '停跑一', nextStep: '补一个单测', priority: 'P1', intervalMin: 0, authorization: '自主', approval: '已通过', currentStage: '开发', lastRun: null, repoPath: dir },
       { id: 'rec-stop-2', title: '停跑二', nextStep: '整理文档', priority: 'P2', intervalMin: 0, authorization: '自主', approval: '已通过', currentStage: '维护', lastRun: '2026-11-10T01:00:00.000Z', repoPath: dir },
@@ -142,24 +142,32 @@ describe('PatrolRunner', () => {
     // No Gate verdict, no Assessment, no dispatch, no money.
     expect(assessments).toBe(0)
     expect(summary.evaluated).toBe(0)
-    expect(summary.stopped).toBe(3)
+    // 两族各自计数：两行明确停跑，一行没填。
+    expect(summary.stopped).toBe(2)
+    expect(summary.unset).toBe(1)
     expect(summary.tickets).toEqual([])
     expect(dispatcher.seen).toEqual([])
 
     const all = (await readFile(log.path, 'utf8')).split('\n').filter((line) => line !== '').map((line) => JSON.parse(line) as Record<string, unknown>)
-    // The first round writes one set-level snapshot marker in addition to the per-row lines; keep
-    // row-level and set-level assertions separate.
+    // The first round writes one set-level snapshot marker per family in addition to the per-row
+    // lines; keep row-level and set-level assertions separate.
     const setLevel = all.filter((record) => record['triggerId'] === 'stopped-set')
-    const records = all.filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'drift-set')
+    const unsetLevel = all.filter((record) => record['triggerId'] === 'unset-set')
+    const records = all.filter((record) => record['triggerId'] !== 'stopped-set' && record['triggerId'] !== 'unset-set' && record['triggerId'] !== 'drift-set')
     expect(setLevel).toHaveLength(1)
-    expect(setLevel[0]).toMatchObject({ verdict: 'stopped', reason: 'schedule-stopped', stoppedEvent: 'snapshot', stoppedCount: 3 })
-    // Visibility first: every stopped row has its own record, none was filtered out of the log.
+    expect(setLevel[0]).toMatchObject({ verdict: 'stopped', reason: 'schedule-stopped', stoppedEvent: 'snapshot', stoppedCount: 2 })
+    expect(unsetLevel).toHaveLength(1)
+    expect(unsetLevel[0]).toMatchObject({ verdict: 'unset', reason: 'schedule-unset', stoppedEvent: 'snapshot', stoppedCount: 1 })
+    // Visibility first: every held-out row has its own record, none was filtered out of the log.
     expect(records).toHaveLength(3)
     expect(records.map((record) => record['recordId'])).toEqual(['rec-stop-1', 'rec-stop-2', 'rec-stop-3'])
     for (const record of records) {
-      expect(record['verdict']).toBe('stopped')
-      expect(record['reason']).toBe('schedule-stopped')
+      // 明确写 0 的两行是停跑；没填的那行是「未填」，不得再被记成停跑。
+      const unset = record['recordId'] === 'rec-stop-3'
+      expect(record['verdict']).toBe(unset ? 'unset' : 'stopped')
+      expect(record['reason']).toBe(unset ? 'schedule-unset' : 'schedule-stopped')
       expect(record['intervalMin']).toBe(0)
+      expect(record['scheduleState']).toBe(unset ? 'unset' : 'stopped')
       expect(record['roundId']).toBe(summary.roundId)
       expect(record['threadKey']).toBe(`patrol:${String(record['recordId'])}`)
       expect(record).not.toHaveProperty('wouldAccept')
@@ -169,9 +177,9 @@ describe('PatrolRunner', () => {
     // The first round wrote the full snapshot; the next unchanged round writes nothing.
     await runner.runOnce()
     const again = (await readFile(log.path, 'utf8')).split('\n').filter((line) => line !== '')
-    // The first round's markers stay in the file — the stopped set's and the drift set's — and an
-    // unchanged second round adds nothing.
-    expect(again).toHaveLength(5)
+    // The first round's markers stay in the file — the stopped set's, the unset set's and the drift
+    // set's — and an unchanged second round adds nothing.
+    expect(again).toHaveLength(6)
     expect(assessments).toBe(0)
   })
 })

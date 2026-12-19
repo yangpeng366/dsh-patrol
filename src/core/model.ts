@@ -99,5 +99,7 @@ export interface Ticket {
 /** What happened to a Trigger after it was received. */
 export type TriggerDisposition =
   | { state: 'pending' }
-  | { state: 'evaluated'; decision: 'ignored' | 'unavailable' | 'admitted' | 'observed' | 'stopped' }
+  // `stopped` and `unset` are the two schedule verdicts: the row was not judged, it was held out
+  // of the round — parked on purpose (`stopped`) or with no usable interval (`unset`).
+  | { state: 'evaluated'; decision: 'ignored' | 'unavailable' | 'admitted' | 'observed' | 'stopped' | 'unset' }
   | { state: 'duplicate' }
