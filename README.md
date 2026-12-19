@@ -722,11 +722,11 @@ Read more: `docs/direction-snapshot.md`.
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 436 tests
+pnpm test        # vitest run — 438 tests
 pnpm build       # tsdown
 ```
 
-Current state: typecheck clean, 436 tests pass, build produces `lib/index.js` + `lib/index.d.ts`.
+Current state: typecheck clean, 438 tests pass, build produces `lib/index.js` + `lib/index.d.ts`.
 
 CI runs these four steps on every push to `main` and every pull request, on a clean `ubuntu-latest`
 runner with Node 22 (`.github/workflows/verify.yml`): `pnpm install --frozen-lockfile`, then

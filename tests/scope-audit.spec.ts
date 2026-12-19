@@ -46,6 +46,12 @@ describe('pathsIn', () => {
   it('keeps one copy of a path written twice', () => {
     expect(pathsIn('D:\\gitAll\\mpd 与 D:\\gitAll\\mpd 是同一个仓')).toEqual(['D:\\gitAll\\mpd'])
   })
+
+  it('reads a posix absolute path on any host', () => {
+    expect(pathsIn('在 /tmp/scope-audit-x/repo/src 里补一条用例')).toEqual(['/tmp/scope-audit-x/repo/src'])
+    expect(pathsIn('see /tmp/x/a.md:12')).toEqual(['/tmp/x/a.md'])
+    expect(pathsIn('改 src/a.ts 与 /tmp/x/run.ps1')).toEqual(['/tmp/x/run.ps1'])
+  })
 })
 
 describe('relativePathsIn', () => {
@@ -75,6 +81,13 @@ describe('contains', () => {
   it('rejects a sibling that only shares a prefix', () => {
     expect(contains('D:\\gitAll\\mpd', 'D:\\gitAll\\mpd-front')).toBe(false)
     expect(contains('D:\\gitAll\\mpd', 'D:\\gitAll')).toBe(false)
+  })
+
+  it('reads a posix path on any host without the host path api', () => {
+    expect(contains('/tmp/scope/repo', '/tmp/scope/repo')).toBe(true)
+    expect(contains('/tmp/scope/repo', '/tmp/scope/repo/src/a.ts')).toBe(true)
+    expect(contains('/tmp/scope/repo', '/tmp/scope/repo-front')).toBe(false)
+    expect(contains('/tmp/scope/repo', '/tmp/scope')).toBe(false)
   })
 })
 

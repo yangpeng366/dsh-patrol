@@ -285,6 +285,13 @@
 
 ### Fixed
 
+- Linux CI（ubuntu-latest）的 `test` 步骤连红四周（自 243c89b / 2026-11-21 起，b4124c4 仍红）：10 条失败
+  （9 条 `tests/scope-audit.spec.ts` + 1 条 `tests/scope-backfill.spec.ts`）——`scripts/scope-audit.ts`
+  的路径判定是宿主绑定的：`PATH_TOKEN` 只认盘符（Linux 上的 `/tmp/...` 匹配不上 → 全判 `silent`），
+  `contains()` / `locate()` / `locateRelative()` 用的 `node:path` 是 host api（Linux 上 `D:\...` 的
+  `relative()` 得 `../...` → false）。改成 `pathApi(text)` 按形状选 api（盘符、UNC → win32，其余 →
+  posix），四处全换；`PATH_TOKEN` 加 POSIX 绝对路径分支（lookbehind 挡相对 token 尾与 URL）。
+  两条新用例在任意宿主上钉两种形状。测试：`tsc --noEmit` 零错；vitest 438 passed（31 files）。
 - 真仓测试撞 5 秒默认超时，把发布闸门随机刷红：`tests/remote-facts.spec.ts` 与
   `tests/repo-remote-audit.spec.ts` 的用例在临时目录里跑**真 git**（`init` → `config` → `commit` →
   `push` → `fetch` → 设 upstream，十几次进程启动），vitest 默认每例 5 秒，机器一忙就超——失败与被测

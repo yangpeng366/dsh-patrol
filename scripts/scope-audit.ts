@@ -63,7 +63,7 @@
  * Exit codes: 0 the audit ran (a drift count is an answer, not a failure); 2 usage or unreadable input.
  */
 import { readFileSync, statSync } from 'node:fs'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { posix, resolve, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { inspectRepoPath } from '../src/core/repo-facts.ts'
@@ -75,10 +75,14 @@ import { newestDump } from './repo-cell-audit.mjs'
  * A path token as `下一步` writes it: a drive letter, a separator, then anything that is not a
  * separator-looking punctuation character.
  *
+ * The second alternative reads the posix absolute form (no drive letter) — the shape a CI runner's
+ * temp paths take, and the shape a cell written on Linux would use. The lookbehind stops the `/x`
+ * tail of a relative token or a URL from being read as an absolute path.
+ *
  * Deliberately greedy about Chinese and spaces-free tails; the `statSync` that follows is the filter
  * that matters, so a false positive here costs one failed look-up rather than a wrong count.
  */
-const PATH_TOKEN = /(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|\/)[^\s;；,，、。：:!！?？"'`<>|*（）()[\]{}]*/gu
+const PATH_TOKEN = /(?<![A-Za-z0-9_])[A-Za-z]:(?:\\|\/)[^\s;；,，、。：:!！?？"'`<>|*（）()[\]{}]*|(?<![\p{L}\p{N}_:/.#-])\/[^\s;；,，、。：:!！?？"'`<>|*（）()[\]{}]*/gu
 
 /** A directory the row's `下一步` names, and what was found there. */
 export interface NamedDir {
@@ -117,13 +121,23 @@ export interface ScopeReading {
   verdict: 'aligned' | 'drift' | 'no-root' | 'unnamed' | 'silent'
 }
 
+/**
+ * The path semantics a token asks for: a drive letter or UNC path is win32 on any host; anything
+ * else is posix. `node:path`'s bare functions follow the host OS — a Windows-shaped token read on
+ * a Linux runner (CI) resolves to `<cwd>/D:\...` and `relative()` then calls it outside.
+ */
+function pathApi(text: string): typeof posix {
+  return /^[A-Za-z]:[\\/]/.test(text) || text.startsWith('\\\\') ? win32 : posix
+}
+
 /** Whether `child` is `root` itself or lies below it. Case-folded: this is a Windows table. */
 export function contains(root: string, child: string): boolean {
-  const r = resolve(root).toLowerCase()
-  const c = resolve(child).toLowerCase()
+  const api = pathApi(root)
+  const r = api.resolve(root).toLowerCase()
+  const c = api.resolve(child).toLowerCase()
   if (c === r) return true
-  const rel = relative(r, c)
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+  const rel = api.relative(r, c)
+  return rel !== '' && !rel.startsWith('..') && !api.isAbsolute(rel)
 }
 
 /** Absolute path tokens in one cell, in reading order, deduplicated, punctuation trimmed. */
@@ -154,10 +168,11 @@ function probePath(candidate: string): 'directory' | 'file' | 'missing' {
 
 /** One token → the directory it touches, when that directory exists. */
 function locate(raw: string): { named?: NamedDir; unreadable?: string } {
+  const api = pathApi(raw)
   const kind = probePath(raw)
-  if (kind === 'directory') return { named: { raw, path: resolve(raw), kind: 'directory' } }
+  if (kind === 'directory') return { named: { raw, path: api.resolve(raw), kind: 'directory' } }
   if (kind === 'file') {
-    const parent = resolve(raw, '..')
+    const parent = api.resolve(raw, '..')
     if (probePath(parent) === 'directory') return { named: { raw, path: parent, kind: 'parent-of-file' } }
   }
   return { unreadable: raw }
@@ -204,12 +219,13 @@ export function relativePathsIn(text: string): string[] {
  */
 export function locateRelative(raw: string, roots: readonly string[]): NamedDir | undefined {
   for (const root of roots) {
-    const candidate = resolve(root, raw)
+    const api = pathApi(root)
+    const candidate = api.resolve(root, raw)
     if (!contains(root, candidate)) continue
     const kind = probePath(candidate)
-    if (kind === 'directory') return { raw, path: resolve(candidate), kind: 'directory' }
+    if (kind === 'directory') return { raw, path: api.resolve(candidate), kind: 'directory' }
     if (kind === 'file') {
-      const parent = resolve(candidate, '..')
+      const parent = api.resolve(candidate, '..')
       if (probePath(parent) === 'directory') return { raw, path: parent, kind: 'parent-of-file' }
     }
   }

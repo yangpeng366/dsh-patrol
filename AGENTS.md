@@ -61,7 +61,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `scripts/dump-direction.ts` | 拉真表出快照：`.artifacts/direction/<表>_<YYYYMMDD_HHMMSS>_live.ndjson` + manifest；落完就验（行数对账 / 每行合法 JSON 且带 record_id / 无 BOM / `has_more` 为 false），失败即退出码 1；只读 |
 | `docs/policy-v4-triage.md` | v4 口径、68 条逐条定性、实测数字与残余风险 |
 | `docs/direction-snapshot.md` | 快照这件事：怎么拉、验哪五道闸、新旧两份快照的实测对照（84 → 110 行）与坑 |
-| `tests/` | 31 个文件 / 436 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `tests/` | 31 个文件 / 438 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -69,7 +69,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（31 files / 436 tests）
+pnpm test               # vitest run（31 files / 438 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 ```
@@ -275,6 +275,18 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 - 两条附带坑：**「一页」不是「一张表」**（`lark-cli` 分页没拉完时 manifest 的 `has_more=true`，
   下游会照单全收）；**脚本入口判断写错会静默退出 0**（`import.meta.url` 在 Windows 上是
   `file:///D:/...`，手拼 `file://D:/...` 永不匹配，于是脚本「跑过了」而什么都没做——用 `pathToFileURL()`）。
+
+### 7.20 Linux CI 上的路径判定：host 的 `node:path` + 只认盘符的 `PATH_TOKEN`
+
+- 症状：`verify` 的 `test` 步骤在 ubuntu-latest 上连红四周（自 243c89b / 2026-11-21 起），10 条
+  失败全在 `tests/scope-audit.spec.ts`（9）与 `tests/scope-backfill.spec.ts`（1）；本地四道门全绿。
+- 原因：`scripts/scope-audit.ts` 的路径判定是宿主绑定的——`PATH_TOKEN` 只认 `[A-Za-z]:[\\/]`，
+  POSIX 绝对路径 `/tmp/...` 匹配不上（→ 全判 silent）；`contains()` / `locate()` / `locateRelative()`
+  用 `node:path` 的 host 函数，Windows 形状的 `D:\...` 在 Linux 上 `relative()` 得 `../...` → false。
+- 对策：`pathApi(text)` 按形状选 api（盘符、UNC → win32，其余 → posix），四处都换；`PATH_TOKEN`
+  加 POSIX 绝对路径分支（lookbehind 挡相对 token 尾与 URL）；两条新用例在任意宿主上钉两种形状。
+- **无 Linux 环境也能拿 CI 失败明细**：`/commits/<sha>/check-runs` → `/check-runs/<id>/annotations`
+  （免鉴权，含失败用例名与断言原文）——本轮就是这么定位的。
 
 ### 本地自测怎么跑（仓内真实命令）
 
