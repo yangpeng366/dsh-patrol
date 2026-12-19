@@ -11,6 +11,31 @@
 
 ### Added
 
+- 日程词表事实源：`src/core/schedule.ts` 新增「巡检间隔」的三态（`set` / `stopped` / `unset`）与两个
+  reason（`schedule-stopped` / `schedule-unset`），**「显式 0 = 停跑」与「未填巡检间隔」从此在判决里
+  分属两个词**。旧读法把一切非正数折成同一个 `0`，于是「21 行忘了填」与「21 行被人明确停跑」在决策
+  日志里长得一模一样，人无从知道该去补哪一格。**新口径**：正数 → `set`（照旧进 Gate）；显式 `0` →
+  `stopped`（语义一字未动）；空 / 缺失 / 空白串 / 负数 / 非数字 → `unset`——**负数与非数字归 `unset`
+  而不是 `stopped`**，因为没有人写下「把这行停了」，声称有人停过就是在日志里说谎
+  （`src/source/provider.ts:97-108`）。事实源只有一处：`scheduleStateOf()`（`src/core/schedule.ts:49-53`）
+  ——「数字说了算、标签只用来分两种『不跑』」；reason 表 `SCHEDULE_REASONS`（`src/core/schedule.ts:31-34`）
+  与 Gate 的 `refuseSchedule()`（`src/core/policy.ts:241-248`）共用这两个词。
+  **影响面**：① 判决层多一个 verdict `unset`（`src/core/model.ts:104`）；② 停跑族拆成两族集合状态机
+  （`stopped-set` / `unset-set`，`src/core/engine.ts:64` / `src/core/engine.ts:67`），轮次计数分开
+  `summary.stopped` / `summary.unset`（`src/core/engine.ts:476`）；③ 决策日志每行多带 `scheduleState`
+  （两种状态在日志里的 `intervalMin` 都是 `0`，光看数字分不出是哪一种，`src/core/decision-log.ts:42`）；
+  ④ `itemIsDue()` 只有 `set` 能到期（`src/mapping.ts:282`），未填行不再进 Gate；⑤ `patrol row` 的
+  「巡检间隔」改成三态三句话（`停跑（显式 0）` / `未填（无巡检间隔）`，`src/cli.ts:219-222`）；
+  ⑥ 公开 API 导出 `itemIsUnset` / `itemScheduleState` / `SCHEDULE_REASONS`（`src/index.ts:234-238`）；
+  ⑦ `DirectionItem` 新增可选 `scheduleState`，`intervalMin` 仍是 schema 的那个数字，
+  `schemas/item.schema.json` 一字未动（`src/source/provider.ts:37`）。
+  **实测**（2026-12-19 rev 5816 快照，110 行）：`set 20`（180×9 / 1440×7 / 2880×2 / 360×1 / 720×1）·
+  `stopped 69` · `unset 21`——旧读法会读成「停跑 90 + 在跑 20」；其中 18 行内容齐全、只差间隔那一格
+  （人补一格即可），另 3 行是表体问题（整行全空 / 只剩 `unclear` 占位），**不该拿「补间隔」来治**。
+  测试：新增 `tests/schedule-distinguishable.spec.ts`（18 例）；全仓 **456 passed（32 files）**，
+  `tsc --noEmit` 零错，`node scripts/release-check.mjs` PASS。
+  口径与处置建议：`docs/schedule-semantics-20261219.md`。（`f82c2a4`）
+
 - 方向表快照进仓：`scripts/dump-direction.ts` 把「项目方向」表按真时刻拉成一份可验的快照
   （`.artifacts/direction/<表>_<YYYYMMDD_HHMMSS>_live.ndjson` + manifest），落完即验五道闸——
   manifest 在不在、行数与 `records_count` 是否一致、每行是不是合法 JSON 且带 `record_id`、
@@ -249,6 +274,22 @@
   （词表会漏判，彻底消除仍需方向表新增结构化「动作类型」列，本模块届时降级为该列的预填工具）。
 
 ### Changed
+
+- 「停跑」从一个词变成一族：显式 `0` 仍是 `schedule-stopped`（**语义一字未动**），未填改为
+  `schedule-unset`。日程层仍是闸门第一道（`src/core/policy.ts:182-183`），两条 reason **共用一条
+  规则、不共用一个词**——读日志的人必须能一眼分出「有意停的」和「忘了填的」，这正是这一层存在的理由
+  （`src/core/policy.ts:235-239`）。`docs/policy-v4-triage.md` 同步两处语义：§2 口径表把「0 或空」
+  拆成「0 → `schedule-stopped`」与「空 → `schedule-unset`」，§7 那条「巡检间隔『0』与『空』的区分」
+  由「缺的事实」改为「已落地」。**该文档的日期化数字（68 条 / `excluded 56` /
+  `replay-v1-schedule-stopped=56`）一个未动**：拿它自己声明的基线（rev 4402）重算，
+  `table:structure` 与 `summary:counts` 双双 ok，即本次改动没有动过那些数；而带 `--table` 对更新
+  的快照重算会 FAIL，成因是表自己长了（78 → 84 → 110 行、3 行间隔格被改）与 E 盘未挂载，
+  与本次改动无关（逐条查清见 `docs/schedule-semantics-20261219.md` §6）。
+  **已知缺口（`scripts/` 侧，本轮未改）**：`local-json-round.ts:415`/`:458` 不传 `unset` 族、
+  `policy-audit.mjs:20`/`:161` 不回放 `unset`、`policy-triage-check.mjs:242`/`:252` 留着旧读法
+  `if (!(interval > 0))`。故 `local-json-round` 那条测量路径下，21 行未填在决策日志里**一行都不出现**
+  （实测 `verdict=unset` 计 0）；生产路径（`src/runner.ts:45`/`:84`）是传了的。
+  口径与处置建议：`docs/schedule-semantics-20261219.md`。（`f82c2a4`）
 
 - 停跑决策日志改为集合状态机：首轮写 `stoppedEvent="snapshot"` 全量（每行仍是 `verdict="stopped"` /
   `reason="schedule-stopped"`，Policy v4 语义不变），之后只在新增停跑行写 `added`、恢复运行写

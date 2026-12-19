@@ -25,13 +25,38 @@ would-accept 已经是 16。本文按 **68 条那份**逐条定性（它才是�
   这句说的是 11-10 那两份历史日志；本轮之后的日志行还带 `recordId` 与 `intervalMin`，停跑行另有 `stopped`
   记录（§6.3）。
 
+### 1.1 复核基线（2026-12-19 补记）
+
+`node scripts/policy-triage-check.mjs --doc docs/policy-v4-triage.md`（**不带** `--table`）→ `RESULT: PASS`。
+脚本自己说明：**不带 `--table` 时只核对「覆盖 / 判定词表 / 计数」**，
+`table:structure` / `repo:*` / `action:counts` / `summary:counts` 四块**不参与重算**
+（输出原文：`skipped: no --table dump, so only coverage, vocabulary and the counts were checked`）。
+
+带 `--table` 时会 FAIL，但**与 2026-12-19 那次语义改动无关**，三份快照实测：
+
+| `--table` 快照 | `table:structure` | `summary:counts` | `repo:*` | `action:counts` |
+| --- | --- | --- | --- | --- |
+| rev 4402（本文声明的基线，78 行） | **ok** | **ok**（68 · auto 0 · approval 10 · read-only 2 · excluded 56） | FAIL | FAIL |
+| 2026-11-29（84 行） | FAIL | FAIL | FAIL | FAIL |
+| 2026-12-19（110 行） | FAIL | FAIL | FAIL | FAIL |
+
+三处 FAIL 的成因：① `repo:*` 是**机器相关**（§6.1 记的是 E 盘挂载时的读数，本机只有 C:/D:）；
+② `action:counts` 是**各块基线不同**（§6.2 的 `triage-action` 块写在「动作类型」列已建、78 行时，
+rev 4402 早于该列）；③ `table:structure` / `summary:counts` 对新快照 FAIL 是**表自己变了**
+（78 → 84 → 110 行，3 行间隔格被改过）。
+
+**故本文的日期化数字（68 / `excluded 56` / `replay-v1-schedule-stopped=56`）不改**：
+拿本文自己声明的基线重算，`table:structure` 与 `summary:counts` 双双 ok，说明
+2026-12-19 的语义改动（显式 0 与「未填」分属两个 reason）没有动过这些数。
+口径与新语义：`docs/schedule-semantics-20261219.md`。
+
 ## 2. 判定口径（按任务给定口径执行，未放宽）
 
 一个行只给一个判定，按下列顺序取第一个命中的：
 
 | # | 判定 | 条件（结构化优先） | 落到 Gate 的哪个 reason |
 | --- | --- | --- | --- |
-| 1 | `excluded` | `巡检间隔(分钟)` 为 0 或空（停跑），或 `下一步` 为空 | `schedule-stopped`（v4 新增）/ `no-next-step` |
+| 1 | `excluded` | `巡检间隔(分钟)` 为 0（显式停跑）或为空（未填），或 `下一步` 为空 | `schedule-stopped`（v4 新增，显式 0）/ `schedule-unset`（2026-12-19 新增，未填）/ `no-next-step` |
 | 2 | `read-only` | `授权边界`=只读，或 `当前阶段`=维护且下一步只是复核/观察 | `read-only-direction`；观察类已由 `action-type` 事实覆盖（§6.2），结构化列仍缺（§7） |
 | 3 | `approval` | `授权边界`=需审批，或下一步涉及现场部署/发布/密钥/生产配置/用户拍板 | `needs-approval`；其余由 `action-type` 事实逐类拒绝（§6.2） |
 | 4 | `auto` | `授权边界`=自主，且 `仓库路径` 是真实存在的本地仓，且下一步是仓内可验证的代码/测试/文档改动 | 仓库白名单 + `repo-exists`（§6.1）+ `next-step-present` + `action-type`（§6.2）；「纯路径」列与 `autonomousRepos` 仍缺（§7） |
@@ -146,6 +171,13 @@ excluded   56
 按「恢复巡检之后」再看这 56 条：**7 条可达 auto**（判据里写明「恢复后 auto 候选」，且在 §6.1 里过了 `repo-exists`）、
 33 条仍属 approval、13 条为 read-only、3 条要先修字段（`recvriLOrY7RIA` 授权已转只读、`recvsoUROVsJw4`
 仓库单元格混写、`recvsHOAmvVKKN` 仓库为空）。7 + 33 + 13 + 3 = 56。
+
+**2026-12-19 补一句口径**：这 56 条里的 44 条 `巡检间隔=0` 与 12 条为空，
+在 2026-12-19 之前读作同一个 reason（`schedule-stopped`）。现在分属两个：
+44 条（显式 `0`）仍是 `schedule-stopped`，12 条（未填）改判 `schedule-unset`
+（`src/core/schedule.ts:49-53` / `src/core/policy.ts:241-248`）。
+**本文的 `excluded 56` 不变**——`excluded` 是本文自己的判定分类，不是 Gate 的 reason；
+变的只是这 56 条在判决日志里各自叫什么词。
 
 原来的 8 条 auto 候选里，`recvsHOAmvVKKN` 的 `仓库路径` 是空单元格，`repo-exists` 把它从候选里划掉：
 「恢复后可达 auto」从 8 条降到 **7 条**，不是判据变严，而是终于有事实能证明这件事。
@@ -460,6 +492,17 @@ Policy 语义一个字没动：`gate()` 仍会在任何停跑行到达时回 `sc
 照旧），`auto` / `approval` / `read-only` 的判定与 reason 也不变；变的只是「谁进 Gate」。
 这也让 §5 那条「停跑行恢复后会被 `repo-exists` 再拦一次」的次序保持原样：停跑先，仓库层是恢复后的第二道。
 
+**2026-12-19 补记：停跑族拆成两族。** 「显式 0」与「没填这一格」现在分属两个集合状态机
+（`stopped-set` / `unset-set`，`src/core/engine.ts:64` / `src/core/engine.ts:67`），
+各自带自己的 verdict 与 reason（`schedule-stopped` / `schedule-unset`）。
+**显式 `0` 那一侧一字未动**（仍是 `verdict=stopped` / `reason=schedule-stopped`，
+仍是集合状态机 + 心跳 + 指纹）；新的是「未填」那一族：它同样不进 Gate、不起活，
+但日志里说的是「忘了填」，人知道该去补哪一格。
+两个细节：① 日志每行多带 `scheduleState`（`src/core/decision-log.ts:42`）——
+两种状态在日志里的 `intervalMin` 都是 `0`，光看数字分不出；② 空集合时只有停跑族仍写集合标记
+（`src/core/engine.ts:489`），未填族不写，因为审计目前不回放它（§1.1 与
+`docs/schedule-semantics-20261219.md` §5.4）。
+
 ## 7. 需要新增事实（当前 Policy 拿不到，未偷偷降级）
 | 缺的事实 | 谁产 | 用在哪 | 不补的后果 |
 | --- | --- | --- | --- |
@@ -467,7 +510,7 @@ Policy 语义一个字没动：`gate()` 仍会在任何停跑行到达时回 `sc
 | 动作类型（代码/测试/文档 vs 现场/发布/密钥/配置/拍板） | **已落地**：结构化列「动作类型」已建并回填 78 行（表快照 rev 4419）+ `inspectAction()`。列里有合法值即 `source=column`，列缺失/为空才走词表（`source=text`），每轮写进 `DirectionFacts`（§6.2） | `auto` 的「下一步是仓内可验证的改动」 | 列值写错时判 `unclear` 而不是猜；列值需人维护——改了「下一步」没改列时列仍然赢（§6.2 结论 3） |
 | 纯路径列（与注释分开） | 方向表 | 同上 | 「路径 + 注释」混写让存在性探测误判（3 条样本） |
 | 「观察」标记 | 方向表 | `read-only`（维护 + 只复核） | 口径第 2 条后半句无法结构化，只能人判 |
-| 巡检间隔「0」与「空」的区分 | 方向表 / `normalizeItem` | 审计可读性 | 两者都拒绝（fail-closed），但日志里分不清「明确停跑」与「忘了填」 |
+| 巡检间隔「0」与「空」的区分 | **已落地**（2026-12-19）：`src/core/schedule.ts` 三态（`set`/`stopped`/`unset`）+ `readSchedule()`（`src/source/provider.ts:97-108`），Gate 侧 `refuseSchedule()`（`src/core/policy.ts:241-248`） | 审计可读性 | 已补齐：显式 `0` → `schedule-stopped`，未填 → `schedule-unset`，日志每行另带 `scheduleState`；**但 `scripts/policy-audit.mjs` 尚未回放 `unset` 族**（`docs/schedule-semantics-20261219.md` §5.3） |
 
 在这些事实到位之前，`auto` 只能由人工逐行确认 —— 这也正是 v4 之后 `auto` 仍为 0 的直接原因，
 不是「没有可自主的工作」，而是「可自主这件事还不能只靠现有字段证明」。
