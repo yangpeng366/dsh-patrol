@@ -47,7 +47,7 @@ import {
   itemScheduleState,
   itemToTrigger,
 } from '../src/mapping.ts'
-import { SCHEDULE_FAMILIES, emptyScheduleSetMarker, riskIntervalOf } from './schedule-families.ts'
+import { riskIntervalOf } from './schedule-families.ts'
 import { LocalJsonSource } from '../src/source/local-json.ts'
 import type { DirectionItem } from '../src/source/provider.ts'
 
@@ -472,17 +472,16 @@ export async function runLocalJsonRound(options: {
     })
   }
 
+  // 两族的集合级标记都由引擎写（`src/core/engine.ts:338-339` → `recordScheduleSet()`），
+  // 空集合也各写一条 count=0 的快照（`src/core/engine.ts:481-495`）。脚本不再自己补写：
+  // 补的那条与引擎写的那条逐字段相同（同一 roundId、同一个 evalId、同一个指纹），
+  // 落进同一份日志就是两条一模一样的 unset-set 标记——冗余，且两处口径以后容易漂。
+  // 唯一读法仍是引擎那条：`decisions` 由 `onDecision` 收集，标记已经在里面。
   const summary = await engine.runRound(now, {
     stopped: stopped.map((item) => triggerOf(item)),
     unset: unset.map((item) => triggerOf(item)),
     drift,
   })
-  // An empty unset family still writes its set marker (count=0): the audit clears the family on
-  // that marker, so without it a restart would leave the old unfilled rows hanging in the audit.
-  // The engine writes the marker for a non-empty family; this is the empty half.
-  if (unset.length === 0) {
-    decisions.push(emptyScheduleSetMarker(SCHEDULE_FAMILIES.unset, summary.roundId))
-  }
 
   return {
     summary,

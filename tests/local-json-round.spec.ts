@@ -303,6 +303,42 @@ describe('runLocalJsonRound', () => {
     expect(repoFactShare(tally).repoFactShare).toBe(100)
   })
 
+  it('writes exactly one unset-set marker when the unset family is empty', async () => {
+    const file = localJsonFile([
+      { id: 'row-due', title: '在跑的行', nextStep: '补一条策略测试', intervalMin: 1440, repoPath: alpha, actionType: 'repo-test' },
+      { id: 'row-stopped', title: '显式停跑的行', nextStep: '补一条策略测试', intervalMin: 0, repoPath: alpha, actionType: 'repo-test' },
+    ])
+    const result = await runLocalJsonRound({ file, anyRepo: true, now: new Date('2026-11-19T00:00:00.000Z') })
+
+    expect(result.counts.unset).toBe(0)
+    const markers = result.decisions.filter((entry) => entry.triggerId === 'unset-set')
+    // 恰好一条：引擎写的那一条（`src/core/engine.ts:338-339` → `recordScheduleSet()`，
+    // 空集合也写 count=0 的快照）。脚本自己补写的那条已删——补的那条与引擎那条逐字段相同，
+    // 落进同一份日志就是两份一模一样的 unset-set 标记。
+    expect(markers).toHaveLength(1)
+    expect(markers[0]).toMatchObject({
+      verdict: 'unset',
+      reason: 'schedule-unset',
+      stoppedEvent: 'snapshot',
+      stoppedCount: 0,
+    })
+    // 标记不是行：它不带行身份。
+    expect(markers[0]!.recordId).toBeUndefined()
+  })
+
+  it('writes one unset-set marker when the unset family has rows, too', async () => {
+    const file = localJsonFile([
+      { id: 'row-unset', title: '忘了填间隔的行', nextStep: '补一条策略测试', repoPath: alpha, actionType: 'repo-test' },
+    ])
+    const result = await runLocalJsonRound({ file, anyRepo: true, now: new Date('2026-11-19T00:00:00.000Z') })
+
+    expect(result.counts.unset).toBe(1)
+    const markers = result.decisions.filter((entry) => entry.triggerId === 'unset-set')
+    // 有行时也是一条：标记与那些行分列，标记本身不重复。
+    expect(markers).toHaveLength(1)
+    expect(markers[0]).toMatchObject({ verdict: 'unset', reason: 'schedule-unset', stoppedCount: 1 })
+  })
+
   it('refuses every row when no allowlist is configured, and says so instead of blaming the repos', async () => {
     const file = localJsonFile([
       { id: 'row-ok', title: '正常', nextStep: '补一条策略测试', intervalMin: 1440, repoPath: alpha, actionType: 'repo-test' },
@@ -356,6 +392,24 @@ describe('local-json-round CLI', () => {
     expect(result.stdout).toContain('rows=1  due=1')
     expect(result.stdout).toContain('repo-path-ambiguous')
     expect(result.stdout).toContain('repo-fact blocked = 1/1 ignored = 100%')
+  })
+
+  it('writes one unset-set marker to the decision log when the unset family is empty', () => {
+    const file = localJsonFile([
+      { id: 'row-due', title: '在跑的行', nextStep: '补一条策略测试', intervalMin: 1440, repoPath: alpha, actionType: 'repo-test' },
+      { id: 'row-stopped', title: '显式停跑的行', nextStep: '补一条策略测试', intervalMin: 0, repoPath: alpha, actionType: 'repo-test' },
+    ])
+    const logPath = join(mkdtempSync(join(tmpdir(), 'dsh-ljr-log-')), 'decisions.jsonl')
+    const result = spawnSync(process.execPath, [script, '--tasks-file', file, '--any-repo', '--log', logPath, '--json'], { encoding: 'utf8' })
+    expect(result.status).toBe(0)
+
+    const lines = readFileSync(logPath, 'utf8').split('\n').filter((line) => line.trim() !== '')
+    const markers = lines
+      .map((line) => JSON.parse(line) as { triggerId?: string })
+      .filter((entry) => entry.triggerId === 'unset-set')
+    // 日志里恰好一条：不是 0 条（审计靠这条 count=0 的快照清场，重启后旧行才不会一直挂着），
+    // 也不是 2 条（脚本补写的那份冗余）。
+    expect(markers).toHaveLength(1)
   })
 
   it('prints one JSON object when asked, and exits 2 on an unreadable dump', () => {
