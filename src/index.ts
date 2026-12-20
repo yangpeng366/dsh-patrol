@@ -185,7 +185,14 @@ export async function apply(ctx: Context, rawConfig: unknown): Promise<void> {
     decisionLog: createDecisionLog(config, { onError: (error) => ctx.logger.error('dsh-patrol decision log write failed: %s', String(error)) }),
     onDecision: (decision) => ctx.logger.info('dsh-patrol decision %s %s (%s)', decision.verdict, decision.threadKey, decision.reason),
   })
-  const runner = new PatrolRunner({ source, engine, dispatcher })
+  // 写回账本的目标身份：换源 / 换表 = 换键空间（否则换表后同一行会被当成「上次已写」而漏写）。
+  // local-json 没有表身份，baseToken / tableId 留空串——它的「目标」就是那一个 JSON 文件。
+  const runner = new PatrolRunner({
+    source,
+    engine,
+    dispatcher,
+    writebackScope: { kind: config.kind, baseToken: config.baseToken, tableId: config.tableId },
+  })
 
   // Publish the packaged skill: the host's filesystem provider only scans workspaces,
   // so a skill shipped inside the plugin has to register itself to be discoverable.

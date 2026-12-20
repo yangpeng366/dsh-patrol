@@ -9,7 +9,12 @@ import type { Dispatcher } from './dispatch.ts'
 import type { Trigger } from './core/model.ts'
 import { analyseDriftFix, driftRisk, loggableFix } from './core/drift-fix.ts'
 import { itemActionDrift, itemActionInput, itemIsDue, itemIsStopped, itemIsUnset, itemToTrigger } from './mapping.ts'
-import type { DirectionItem, SourceProvider } from './source/provider.ts'
+import {
+  WritebackLedger,
+  writebackLedgerPathFromEnv,
+  type WritebackTarget,
+} from './core/writeback-ledger.ts'
+import type { DirectionItem, SourceProvider, WriteBackField } from './source/provider.ts'
 
 export interface RunnerOptions {
   source: SourceProvider
@@ -20,14 +25,28 @@ export interface RunnerOptions {
   onSummary?: (summary: RoundSummary, items: DirectionItem[]) => void
   /** Called when a row could not be written back. */
   onWriteBackError?: (itemId: string, error: unknown) => void
+  /**
+   * Durable write-back ledger. Defaults to `.artifacts/writeback-ledger.jsonl` (overridable with
+   * `PATROL_WRITEBACK_LEDGER`). Inject one in tests so rounds stay isolated.
+   */
+  writebackLedger?: WritebackLedger
+  /**
+   * Target identity for the ledger, so a different table is a different key space. `kind`
+   * defaults to `source.kind`; `baseToken` / `tableId` default to empty (sources without them).
+   */
+  writebackScope?: Partial<Omit<WritebackTarget, 'itemId'>>
+  /** Called when a successful write could not be appended to the ledger. */
+  onLedgerError?: (error: Error, path: string) => void
 }
 
 /** Drives rounds against a source. */
 export class PatrolRunner {
   private readonly options: RunnerOptions
+  private readonly ledger: WritebackLedger
 
   constructor(options: RunnerOptions) {
     this.options = options
+    this.ledger = options.writebackLedger ?? new WritebackLedger({ path: writebackLedgerPathFromEnv() })
   }
 
   /** Runs one round and returns its summary. */
@@ -95,17 +114,34 @@ export class PatrolRunner {
         cwd: item?.repoPath || undefined,
       })
       if (!result.ok) continue
-      try {
-        await this.options.source.writeBack(ticket.sourceItemId, {
-          currentStage: ticket.stage,
-          // `下一步` is the row's own next action, and the round does not know it: writing the
-          // Ticket's scope here replaced a real next step (`跑一轮 dry-run`) with the repo path.
-          achievement: result.detail.slice(0, 2000),
-        })
-      } catch (error) {
-        // A failed write-back must not lose the work that was already done; the next round retries it.
-        this.options.onWriteBackError?.(ticket.sourceItemId, error)
+      const fields: Partial<Record<WriteBackField, string>> = {
+        currentStage: ticket.stage,
+        // `下一步` is the row's own next action, and the round does not know it: writing the
+        // Ticket's scope here replaced a real next step (`跑一轮 dry-run`) with the repo path.
+        achievement: result.detail.slice(0, 2000),
       }
+      const target: WritebackTarget = {
+        kind: this.options.writebackScope?.kind ?? this.options.source.kind,
+        baseToken: this.options.writebackScope?.baseToken ?? '',
+        tableId: this.options.writebackScope?.tableId ?? '',
+        itemId: ticket.sourceItemId,
+      }
+      // Decide before touching the row: an unchanged payload must not produce another upsert.
+      // The ledger read is fail-closed — a corrupt file throws out of `runOnce()` rather than
+      // being treated as an empty ledger and replaying every write.
+      if (this.ledger.isApplied(target, fields)) continue
+      try {
+        await this.options.source.writeBack(ticket.sourceItemId, fields)
+      } catch (error) {
+        // A failed write-back must not lose the work that was already done; the next round retries
+        // it. Nothing is appended on failure, so the retry is not suppressed by the ledger.
+        this.options.onWriteBackError?.(ticket.sourceItemId, error)
+        continue
+      }
+      // Only a successful write is recorded. A ledger append failure is reported, not thrown:
+      // the write already happened, and the next round will re-check and rewrite if necessary.
+      const appended = this.ledger.record(target, summary.roundId, fields)
+      if (!appended.ok) this.options.onLedgerError?.(appended.error, appended.path)
     }
 
     this.options.onSummary?.(summary, items)

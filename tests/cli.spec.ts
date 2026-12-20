@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { composeAchievement, main, resolveSettings, type CliDeps, type CliIo } from '../src/cli.ts'
+import { LocalJsonFileSource } from '../src/source/local-json.ts'
+import type { SourceProvider } from '../src/source/provider.ts'
 
 let dir = ''
 let tasksFile = ''
@@ -116,6 +118,85 @@ describe('patrol CLI', () => {
     expect(await main(['report', 'row-1', '--achievement-file', file], io, deps())).toBe(0)
     const rows = JSON.parse(await readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>
     expect(rows[0]?.['achievement']).toBe('[2026-11-11 03:20]\n带 BOM 的结果')
+  })
+})
+
+/**
+ * Three rows, three schedule states. The shared fixture's `row-1` is now a `set` row so the
+ * older report cases keep testing ordinary writes; the held-out states are local to these cases.
+ */
+async function writeScheduleRows(): Promise<void> {
+  await writeFile(tasksFile, JSON.stringify([
+    { id: 'set-row', title: '在跑', priority: 'P1', intervalMin: 60, currentStage: '待处理', achievement: '' },
+    { id: 'stopped-row', title: '停跑', priority: 'P1', intervalMin: 0, currentStage: '待处理', achievement: '' },
+    { id: 'unset-row', title: '未填', priority: 'P1', currentStage: '待处理', achievement: '' },
+  ], null, 2), 'utf8')
+}
+
+/** Delegates to the real file source but counts writeBack calls: a refusal must produce none. */
+function countingSource(calls: { count: number }): SourceProvider {
+  const real = new LocalJsonFileSource({ path: tasksFile })
+  return {
+    kind: 'local-json',
+    listItems: (signal) => real.listItems(signal),
+    writeBack: async (id, fields, signal) => {
+      calls.count += 1
+      await real.writeBack(id, fields, signal)
+    },
+  }
+}
+
+describe('patrol report 的日程三态闸门', () => {
+  it('set 行照常写回', async () => {
+    await writeScheduleRows()
+    const calls = { count: 0 }
+    expect(await main(['report', 'set-row', '--stage', '已实现'], io, deps({ createSource: () => countingSource(calls) }))).toBe(0)
+    expect(calls.count).toBe(1)
+    const rows = JSON.parse(await readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>
+    expect(rows.find((row) => row['id'] === 'set-row')?.['currentStage']).toBe('已实现')
+  })
+
+  it('stopped 行被拒：退出码 2、源文件零改动、不产生写表调用', async () => {
+    await writeScheduleRows()
+    const before = await readFile(tasksFile, 'utf8')
+    const calls = { count: 0 }
+    expect(await main(
+      ['report', 'stopped-row', '--stage', '已实现', '--achievement', '不该写进去'],
+      io,
+      deps({ createSource: () => countingSource(calls) }),
+    )).toBe(2)
+    expect(err).toContain('stopped-row')
+    expect(err).toContain('stopped')
+    expect(err).toContain('schedule-stopped')
+    expect(err).toContain('--force')
+    expect(calls.count).toBe(0)
+    expect(await readFile(tasksFile, 'utf8')).toBe(before)
+  })
+
+  it('unset 行被拒：退出码 2、源文件零改动、不产生写表调用', async () => {
+    await writeScheduleRows()
+    const before = await readFile(tasksFile, 'utf8')
+    const calls = { count: 0 }
+    expect(await main(
+      ['report', 'unset-row', '--next', '不该写进去'],
+      io,
+      deps({ createSource: () => countingSource(calls) }),
+    )).toBe(2)
+    expect(err).toContain('unset-row')
+    expect(err).toContain('unset')
+    expect(err).toContain('schedule-unset')
+    expect(err).toContain('--force')
+    expect(calls.count).toBe(0)
+    expect(await readFile(tasksFile, 'utf8')).toBe(before)
+  })
+
+  it('--force 让 stopped 行照常写回', async () => {
+    await writeScheduleRows()
+    const calls = { count: 0 }
+    expect(await main(['report', 'stopped-row', '--stage', '强制写', '--force'], io, deps({ createSource: () => countingSource(calls) }))).toBe(0)
+    expect(calls.count).toBe(1)
+    const rows = JSON.parse(await readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>
+    expect(rows.find((row) => row['id'] === 'stopped-row')?.['currentStage']).toBe('强制写')
   })
 })
 

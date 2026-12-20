@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { DecisionParseError, parseDecisionAnswer } from './core/decision-answer.ts'
 import { ACTION_KINDS, readActionCell } from './core/action-vocabulary.ts'
+import { SCHEDULE_REASONS } from './core/schedule.ts'
 import { itemScheduleState } from './mapping.ts'
 import { BitableSource } from './source/bitable.ts'
 import { LocalJsonFileSource } from './source/local-json.ts'
@@ -61,7 +62,7 @@ export class CliError extends Error {
 const USAGE = `用法：
   patrol rows [--json]
   patrol row <id> [--json]
-  patrol report <id> --stage <阶段> --next <下一行> [--achievement <文本|->] [--thread <id>] [--action-type <kind>] [--replace]
+  patrol report <id> --stage <阶段> --next <下一行> [--achievement <文本|->] [--thread <id>] [--action-type <kind>] [--replace] [--force]
   patrol decide <回答文件>
 
   decide                        读模型对 prompts/decide-next-action.md 的回答（动作: / 理由: /
@@ -72,6 +73,7 @@ const USAGE = `用法：
 参数：
   --json                        输出机器可读的 JSON
   --replace                     覆盖“外部成就”，默认追加一条带时间的记录
+  --force                       人工写回停跑（0）或未填（无巡检间隔）的行时跳过日程检查
   --action-type <kind>          回写“动作类型”列，只接受 ${ACTION_KINDS.join(' / ')}
                                 （大小写与首尾空白会归一化；其它值直接报错，不写表）
 
@@ -93,7 +95,7 @@ interface ParsedArgs {
   flags: Record<string, FlagValue>
 }
 
-const BOOLEAN_FLAGS = new Set(['json', 'replace', 'help'])
+const BOOLEAN_FLAGS = new Set(['json', 'replace', 'force', 'help'])
 
 function parseArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = []
@@ -340,6 +342,17 @@ export async function main(argv: string[], io: CliIo, deps: CliDeps = {}): Promi
     if (command === 'row') {
       io.out(has(parsed.flags, 'json') ? JSON.stringify(row, null, 2) : renderRowDetail(row))
       return 0
+    }
+
+    // The automatic round only writes to rows whose clock is set (`itemIsDue()` requires
+    // `scheduleState === 'set'`). A manual report must not quietly revive a parked or unfilled
+    // row: one report writes the cell, the next round reads it as stopped/unset again. `--force`
+    // is the explicit human override for exactly that case.
+    const scheduleState = itemScheduleState(row)
+    if (scheduleState !== 'set' && !has(parsed.flags, 'force')) {
+      throw new CliError(
+        `行 ${id} 的日程为 ${scheduleState}（${SCHEDULE_REASONS[scheduleState]}），人工写回被拒；如确需写入请加 --force`,
+      )
     }
 
     const stage = flagString(parsed.flags, 'stage')

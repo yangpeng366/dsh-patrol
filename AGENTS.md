@@ -51,6 +51,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/core/engine.ts` | 一轮：收 Trigger → 过闸 → Assessment → 开票；开票前用当次集合重过闸 |
 | `src/core/eval.ts` | Assessment（模型侧）与 `acceptMode`（off / observe / auto） |
 | `src/core/decision-log.ts` | 决策的 append-only JSONL 审计（UTF-8 无 BOM） |
+| `src/core/writeback-ledger.ts` | 写回幂等账本：append-only JSONL（`DEFAULT_WRITEBACK_LEDGER_PATH` = `.artifacts/writeback-ledger.jsonl`，`PATROL_WRITEBACK_LEDGER` 可覆盖）；`targetKey` 按 kind/baseToken/tableId/itemId 隔离键空间，`entryKey` 再含 roundId/payload；只读成功条目，读时 fail-closed、容忍末行截断，默认由 `runner.ts` 在写回前查、写成功后才记 |
 | `src/mapping.ts` | 行 → Trigger / facts / 指纹；`itemIsDue()`、`itemIsStopped()`、`itemIsUnset()`、`itemScheduleState()` |
 | `src/source/provider.ts` | 行契约 `DirectionItem` 与 `SourceProvider`（listItems / writeBack） |
 | `src/source/bitable.ts` | 飞书多维表格源（经 `lark-cli`），含「动作类型」列的读与写 |
@@ -105,7 +106,8 @@ node src/cli.ts report <id> --stage "已实现" --next "补 CLI 测试" --achiev
 ```
 
 `report` 默认给「外部成就」追加一块带时间的记录，`--replace` 才覆盖；`--achievement -` 从标准输入读；
-`--action-type` 只接受九个规范取值（大小写与首尾空白会归一化，其它值直接报错、不写表）。
+`--action-type` 只接受九个规范取值（大小写与首尾空白会归一化，其它值直接报错、不写表）；
+停跑 / 未填的行默认拒写（退出码 2），确需人工写回加 `--force`（§6）。
 
 表体体检（只读，不写表；`--dump` 不带路径 = `.artifacts/direction/` 下最新一份快照）：
 
@@ -173,8 +175,14 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 | 码 | 含义 |
 | --- | --- |
 | 0 | 成功 |
-| 2 | 参数、配置或行不存在：未知命令、缺值、未知数据源 / 身份、未知动作类型、找不到该 id、未给命令 |
+| 2 | 参数、配置或行不存在：未知命令、缺值、未知数据源 / 身份、未知动作类型、找不到该 id、未给命令；`report` 写停跑 / 未填行且未加 `--force` |
 | 1 | 运行期失败（非用法类的异常） |
+
+**`patrol report` 的日程闸门**（`src/cli.ts`）：取到 row 后、组 `fields` / 写任何字段之前先过
+`itemScheduleState()`（`src/mapping.ts:240-242`）——`set` 照常写；`stopped`（显式 0）与 `unset`（未填）
+退出码 2、不写表，错误消息带出三态与 `schedule-stopped` / `schedule-unset`（词表事实源
+`src/core/schedule.ts:22` / `:31`，不自造词）。确需人工写回那两态的行时加 `--force` 跳过检查。
+校验先于任何字段变更，不留半写（§2 第 4 条）。
 
 **CI 门禁清单**（`.github/workflows/verify.yml`，Linux runner；顺序即依赖，后一步依赖前一步的产物）：
 
@@ -193,7 +201,7 @@ vitest；要带 reporter 只能直接调 `pnpm exec vitest run`，见 §7.23）�
 
 ## 7. 实践与调试（实测）
 
-下面二十四条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
+下面二十六条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
 
 ### 7.1 动作类型有三条写路径，漏一条闸门就形同虚设
 
@@ -444,6 +452,44 @@ vitest；要带 reporter 只能直接调 `pnpm exec vitest run`，见 §7.23）�
   集合级标记一律不进逐行计数——**判据是「这一行属于哪个族」，不是「这一族今天有几行」**；
 - 为什么值得单列一条：这条演练现在是 CI 的一步（§4 / §6），它一红，**整个 clone 就是红的**，
   而红的原因在引擎与演练之间的口径差上，不在被演练的那条不变量。
+
+### 7.25 写回不是幂等的：重启 / 写失败后同一行会重新 upsert
+
+- 症状：`src/core/engine.ts` 的 `triggers` / `dispositions` / `ticketStore` 都是进程内 Map，`receive()` 用
+  `dispositions.has(trigger.id)` 判重，进程重启即清空；`src/runner.ts` 又明写「failed write-back must not
+  lose work; the next round retries it」；`src/source/bitable.ts` 每次都无条件 `+record-upsert`。于是写回失败
+  或重启后，同一行重新过闸、重新 dispatch（外部副作用重复）、重新 upsert。主仓 `patrol-scaffold` 用幂等键 +
+  `state/writeback-ledger.json` 消解了这一类，本仓原先没有对应物；
+- 原因：把「这一行这一轮写过没有」只记在内存里，进程一倒就忘；而写表本身没有「同内容不写」的闸门。
+- 对策：`src/core/writeback-ledger.ts` 落 append-only JSONL 账本（默认 `.artifacts/writeback-ledger.jsonl`，
+  `PATROL_WRITEBACK_LEDGER` 可覆盖；路径解析仿 `resolveDecisionLogPath`）。**只记成功写入**：runner 写回**前**
+  先查账本——同目标同 payload 哈希则跳过（内容未变），内容变了或不存在才写；写成功**之后**才追加条目，失败
+  不入账，下一轮重试。键分两级：`targetKey = sha256(kind|baseToken|tableId|itemId)` 用于判重（含目标三件，
+  等于主仓「换 target 换键空间」）；`entryKey` 再含 `roundId|payloadJson` 只作审计，**不进判重**——roundId 每轮
+  都变，进判重就等于重启后永远重写，正好抵消账本存在的意义。读账本：文件不存在即空账；**损坏一律抛错**
+  （fail-closed，仿主仓 `Read-WritebackLedger`），绝不静默当空账重放；末行被截断（崩溃半个 append）则忽略。
+  接线见 `src/runner.ts` 的写回循环（`isApplied` 早于任何字段变更，`record` 晚于成功写入）；测试见
+  `tests/writeback-ledger.spec.ts`（跨重启不重写、payload 变则重写、失败不入账、换表换键空间、损坏即抛）。
+
+### 7.26 人工 report 绕过了日程三态，把停跑行改写一遍
+
+- 症状：一行「巡检间隔」显式写 `0`（停跑）或压根没填，`patrol report <id>` 照样改写了它的
+  「当前阶段 / 外部成就」，下一次自动轮次又把它读成停跑 / 未填——写回去像是复活，其实什么也没复活；
+- 原因：自动轮次那边守着（`src/runner.ts` 用 `itemIsDue()` 筛，`scheduleState === 'set'` 才到期），
+  但 `src/cli.ts` 的 `report` 分支是 `findRow()` 后直接 `source.writeBack()`，**不看日程三态**——
+  校验只挂在「动作类型」上，人工写回这条路上日程那道门是空的；
+- 对策：`report` 在取到 row 之后、组 `fields` 之前调 `itemScheduleState()`（`src/mapping.ts:240-242`），
+  `stopped` / `unset` 直接抛 `CliError`（exit 2），错误消息点出三态与原因；reason 取
+  `SCHEDULE_REASONS`（`src/core/schedule.ts:31`），不自造词。另给 `--force` 作逃生口，人工明确要写就写。
+  校验先于任何字段变更，不留半写。`tests/cli.spec.ts` 用计数 provider 证明被拒时 `writeBack` 调用数为 0，
+  并逐字节比对源文件——只断退出码不足以证明「没写成」；
+- 复现（写前 / 写后比对）：
+
+```bash
+node src/cli.ts row <id> --source local-json --tasks-file <path>   # 巡检间隔：停跑（显式 0）/ 未填（无巡检间隔）
+node src/cli.ts report <id> --stage "已实现" --source local-json --tasks-file <path>   # exit 2，带 schedule-stopped / schedule-unset，文件不变
+node src/cli.ts report <id> --stage "已实现" --force --source local-json --tasks-file <path>   # 逃生口：exit 0，写回
+```
 
 ### 本地自测怎么跑（仓内真实命令）
 

@@ -5,7 +5,7 @@
     "description": "契约自测用的样例行",
     "nextStep": "跑一轮 dry-run",
     "priority": "P0",
-    "intervalMin": 0,
+    "intervalMin": 60,
     "repoPath": "D:\\gitAll\\demo-a",
     "threadId": null,
     "fake": false,

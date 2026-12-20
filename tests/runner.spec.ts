@@ -5,9 +5,15 @@ import { describe, expect, it } from 'vitest'
 import { Engine } from '../src/core/engine.ts'
 import { DecisionLog } from '../src/core/decision-log.ts'
 import { DirectionPolicy } from '../src/core/policy.ts'
+import { WritebackLedger } from '../src/core/writeback-ledger.ts'
 import { LogDispatcher } from '../src/dispatch.ts'
 import { PatrolRunner } from '../src/runner.ts'
 import { LocalJsonFileSource, LocalJsonSource } from '../src/source/local-json.ts'
+
+/** Each test gets its own ledger so a previous run cannot suppress its write-back. */
+function isolatedLedger(dir: string): WritebackLedger {
+  return new WritebackLedger({ path: join(dir, 'writeback-ledger.jsonl') })
+}
 
 async function fixture(): Promise<{ file: string; dir: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-patrol-test-'))
@@ -33,7 +39,7 @@ async function fixture(): Promise<{ file: string; dir: string }> {
 
 describe('PatrolRunner', () => {
   it('dispatches only the due row and survives a failing write-back', async () => {
-    const { file } = await fixture()
+    const { file, dir } = await fixture()
     const source = new LocalJsonSource({ path: file })
     const dispatcher = new LogDispatcher()
     const engine = new Engine({
@@ -48,6 +54,7 @@ describe('PatrolRunner', () => {
       engine,
       dispatcher,
       now: () => new Date('2026-11-10T02:00:00.000Z'),
+      writebackLedger: isolatedLedger(dir),
       onWriteBackError: (itemId) => writeBackErrors.push(itemId),
     })
 
@@ -60,7 +67,7 @@ describe('PatrolRunner', () => {
   })
 
   it('does nothing on a second round when the row did not change', async () => {
-    const { file } = await fixture()
+    const { file, dir } = await fixture()
     const source = new LocalJsonSource({ path: file })
     const dispatcher = new LogDispatcher()
     const engine = new Engine({
@@ -69,7 +76,10 @@ describe('PatrolRunner', () => {
       acceptMode: 'auto',
       now: () => new Date('2026-11-10T02:00:00.000Z'),
     })
-    const runner = new PatrolRunner({ source, engine, dispatcher, now: () => new Date('2026-11-10T02:00:00.000Z') })
+    const runner = new PatrolRunner({
+      source, engine, dispatcher, now: () => new Date('2026-11-10T02:00:00.000Z'),
+      writebackLedger: isolatedLedger(dir),
+    })
     await runner.runOnce()
     const second = await runner.runOnce()
     expect(second.admitted).toBe(0)
@@ -77,7 +87,7 @@ describe('PatrolRunner', () => {
   })
 
   it('writes the stage and the achievement back without touching the row\'s own next step', async () => {
-    const { file } = await fixture()
+    const { file, dir } = await fixture()
     const source = new LocalJsonFileSource({ path: file })
     const writeBackErrors: string[] = []
     const engine = new Engine({
@@ -91,6 +101,7 @@ describe('PatrolRunner', () => {
       engine,
       dispatcher: new LogDispatcher(),
       now: () => new Date('2026-11-10T02:00:00.000Z'),
+      writebackLedger: isolatedLedger(dir),
       onWriteBackError: (itemId) => writeBackErrors.push(itemId),
     })
     await runner.runOnce()
@@ -135,6 +146,7 @@ describe('PatrolRunner', () => {
       engine,
       dispatcher,
       now: () => new Date('2026-11-10T02:00:00.000Z'),
+      writebackLedger: isolatedLedger(dir),
     })
 
     const summary = await runner.runOnce()

@@ -11,6 +11,25 @@
 
 ### Added
 
+- **持久幂等账本（写回不再跨重启重复）。** 新增 `src/core/writeback-ledger.ts`：append-only JSONL（形状仿
+  `decision-log.ts`）、UTF-8 无 BOM、只记成功写入、**读时 fail-closed**（损坏行直接抛，绝不当空账重来），
+  但容忍崩溃时截断的末行。判重键 `targetKey = sha256(kind|baseToken|tableId|itemId)`（含目标 → 换表即换
+  键空间）；`entryKey` 含 roundId 与 payload 哈希，作逐条审计用——roundId 不进判重键（它每轮都变，
+  进了就等于「重启后永远判为新键」，正好抵消账本存在的意义）。`runner.ts` 接线顺序：先组字段 → 查账本 →
+  写（失败不入账）→ 写成功才追加。目标身份由 host 侧经 `writebackScope` 传入（`src/index.ts` 用配置里的
+  `kind` / `baseToken` / `tableId`）。此前 Engine 的去重是进程内 Map，重启即清空，写回失败或重启后同一行
+  会重新过闸、重新 dispatch（外部副作用重复）、重新 upsert。
+- **`patrol report` 人工写回也守日程三态。** 自动轮次本来就守（`itemIsDue` 要求 `scheduleState === 'set'`），
+  人工 `report` 分支此前不检查——停跑（显式 0）或未填的行，人工 report 一次就被写回。现在取到行之后、
+  写任何字段之前判三态：`stopped` / `unset` 退出码 2（消息带出既有 reason `schedule-stopped` /
+  `schedule-unset`，取自 `src/core/schedule.ts`），另给 `--force` 逃生口；校验先于任何字段变更。
+
+### Fixed
+
+- **item 契约的说明文字与主仓 patrol-scaffold 逐字统一**（`schemas/item.schema.json` 两处 description，
+  键集合 / 类型 / enum 未动）：`intervalMin` 的说明由「0 = 每轮到期」改成「0 = 停跑（不进入调度）」——
+  **写反的是本仓旧文**，而两仓**代码**口径一直都是「0 = 停跑」，语义矛盾藏在注释里。主仓已同步该文字，
+  并把跨仓对拍里的这一个键从「注释面（只 NOTE）」提到「约束面（不同即 FAIL）」。
 - CI 补齐（`.github/workflows/verify.yml`）：同仓单线程演练 `node scripts/same-repo-rehearsal.ts`
   **独立成一步**，排在 `release check` 之后——那一道门内含 `pnpm build`，构建产物在那一步产出，
   故演练落在其后。它走 Engine 真实路径（`runRound()` → `Policy.gate()` → `Assessor.assess()` →
