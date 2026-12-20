@@ -52,6 +52,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/core/eval.ts` | Assessment（模型侧）与 `acceptMode`（off / observe / auto） |
 | `src/core/decision-log.ts` | 决策的 append-only JSONL 审计（UTF-8 无 BOM） |
 | `src/core/writeback-ledger.ts` | 写回幂等账本：append-only JSONL（`DEFAULT_WRITEBACK_LEDGER_PATH` = `.artifacts/writeback-ledger.jsonl`，`PATROL_WRITEBACK_LEDGER` 可覆盖）；`targetKey` 按 kind/baseToken/tableId/itemId 隔离键空间，`entryKey` 再含 roundId/payload；只读成功条目，读时 fail-closed、容忍末行截断，默认由 `runner.ts` 在写回前查、写成功后才记 |
+| `src/core/dispatch-ledger.ts` | 派活账本：append-only JSONL（`DEFAULT_DISPATCH_LEDGER_PATH` = `.artifacts/dispatch-ledger.jsonl`，`PATROL_DISPATCH_LEDGER` 可覆盖）；`targetKey` 按 kind/baseToken/tableId/triggerId 隔离（trigger id 内容寻址：行没变不重派、行变了当新活），`entryKey` 再含 roundId/ticketId 只作审计；只记成功派发、读时 fail-closed、容忍末行截断；`runner.ts` 本轮前查、派成功后记，并带那一轮的结果供写回补交；只覆盖自动轮次 |
 | `src/mapping.ts` | 行 → Trigger / facts / 指纹；`itemIsDue()`、`itemIsStopped()`、`itemIsUnset()`、`itemScheduleState()` |
 | `src/source/provider.ts` | 行契约 `DirectionItem` 与 `SourceProvider`（listItems / writeBack） |
 | `src/source/bitable.ts` | 飞书多维表格源（经 `lark-cli`），含「动作类型」列的读与写 |
@@ -76,7 +77,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
 | `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
 | `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
-| `tests/` | 35 个文件 / 493 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `tests/` | 36 个文件 / 508 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -84,7 +85,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（35 files / 493 tests）
+pnpm test               # vitest run（36 files / 508 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 node scripts/same-repo-rehearsal.ts   # 同仓单线程演练：5 场景全 PASS 退出码 0，任一失败退出码 1
@@ -189,7 +190,7 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 | 步 | 命令 | 通过标志 |
 | --- | --- | --- |
 | `typecheck` | `pnpm typecheck` | 退出码 0（`tsc --noEmit` 零错） |
-| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 35 文件 / 493 例全过；同一轮顺带落下 `vitest-junit.xml` |
+| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 36 文件 / 508 例全过；同一轮顺带落下 `vitest-junit.xml` |
 | `decision prompt + parser` | `pnpm exec vitest run tests/parse-decision.spec.ts` | 退出码 0 |
 | `release check` | `node scripts/release-check.mjs` | 打印 `RESULT: PASS`（含 tarball 条目数 / 字节数 / sha256） |
 | `same-repo rehearsal` | `node scripts/same-repo-rehearsal.ts` | `scenarios=5 passed=5 failed=0`，退出码 0 |
@@ -491,6 +492,20 @@ node src/cli.ts report <id> --stage "已实现" --source local-json --tasks-file
 node src/cli.ts report <id> --stage "已实现" --force --source local-json --tasks-file <path>   # 逃生口：exit 0，写回
 ```
 
+### 7.27 派活去重只在进程内：重启后同一行重新过闸、重新 dispatch
+
+- 症状：`src/core/engine.ts` 的 `triggers` / `dispositions` / `ticketStore` 都是进程内 Map，
+  `receive()` 的 `dispositions.has(trigger.id)` 重启即空；重启后同一行重新过闸、重新 dispatch
+  （外部副作用做两遍）。写回侧已有 `writeback-ledger`，派活侧还没有。
+- 原因：判重只在内存里；而 dispositions 的键是内容寻址的 trigger id（行没变则 id 不变，行变了则 id 变）——
+  这条语义本来就是对的，只是活不过一个进程。
+- 对策：`src/core/dispatch-ledger.ts` 落 append-only JSONL 派活账本（默认 `.artifacts/dispatch-ledger.jsonl`，
+  `PATROL_DISPATCH_LEDGER` 可覆盖）。`targetKey = sha256(kind|baseToken|tableId|triggerId)` 用于判重
+  （换表换键空间）；`entryKey` 再含 roundId/ticketId 只作审计。只记成功派发；读时 fail-closed、容忍末行截断；
+  假行不占键。`runner.ts`：本轮先读 `dispatchedEntries`，已派过的 trigger 不再 `receive`；派活成功后入账，
+  并把那一轮的结果（stage + 成就）一起存下——写回若没落进行里，从账本补交（writeback-ledger 说了算
+  落没落），不必重派。`tests/dispatch-ledger.spec.ts` 15 例钉住：跨重启不重派、行变则新活、写回补交、
+  失败不记账、换表换键空间、假行不占键、损坏即抛。人工写回（`patrol report`）不经此账本——只覆盖自动轮次。
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前五条要全绿，改口径或查日志时再跑后面的：

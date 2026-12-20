@@ -191,7 +191,7 @@ export async function apply(ctx: Context, rawConfig: unknown): Promise<void> {
     source,
     engine,
     dispatcher,
-    writebackScope: { kind: config.kind, baseToken: config.baseToken, tableId: config.tableId },
+    scope: { kind: config.kind, baseToken: config.baseToken, tableId: config.tableId },
   })
 
   // Publish the packaged skill: the host's filesystem provider only scans workspaces,

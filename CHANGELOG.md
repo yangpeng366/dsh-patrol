@@ -7,6 +7,21 @@
 条目只写已经落进代码、并有过测试或演练证据的行为；计划中的能力不进本文件。
 每条末尾的短哈希指向本仓提交，便于回溯。
 
+## [Unreleased]
+
+### Added
+
+- **派活去重跨重启有效——派活账本。** 写回侧早有 `src/core/writeback-ledger.ts`，派活侧还只有进程内
+  `Engine.dispositions`：重启即清空 → 同一行重新过闸、重新 dispatch（外部副作用做两遍）。新增
+  `src/core/dispatch-ledger.ts`：append-only JSONL（默认 `.artifacts/dispatch-ledger.jsonl`，
+  `PATROL_DISPATCH_LEDGER` 可覆盖）、只记成功派发、读时 fail-closed、容忍末行截断。判重键
+  `targetKey = sha256(kind|baseToken|tableId|triggerId)`——trigger id 内容寻址
+  （`src/mapping.ts::itemToTrigger`），所以「行没变不重派、行变了当新活」与 Engine 的进程内判重同源；
+  `entryKey` 另含 roundId/ticketId 只作审计（roundId 进判重键就废了）。`runner.ts`：本轮先读
+  `dispatchedEntries`，已派过的 trigger 不再 `receive`；派活成功后入账，并把那一轮的结果（stage + 成就）
+  一起存下——写回若没落进行里，从账本补交，不必重派（`writeback-ledger` 说了算它落没落）。假行不占键；
+  人工写回（`patrol report`）不经此账本，只覆盖自动轮次（`docs/dispatch-ledger.md`）。
+  测试：`tests/dispatch-ledger.spec.ts` 15 例；全仓 36 文件 508 例、typecheck 零错。
 ## [0.2.0] - 2026-12-20
 
 ### Added

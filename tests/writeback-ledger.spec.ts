@@ -27,7 +27,7 @@ class CountingSource implements SourceProvider {
   readonly writes: { id: string; fields: Partial<Record<WriteBackField, string>> }[] = []
   fail = false
 
-  constructor(private readonly rows: DirectionItem[]) {}
+  constructor(public rows: DirectionItem[]) {}
 
   async listItems(): Promise<DirectionItem[]> {
     return this.rows
@@ -47,11 +47,12 @@ class DetailDispatcher extends LogDispatcher {
   }
 }
 
-async function fixture(repoPath: string): Promise<DirectionItem> {
+async function fixture(repoPath: string, overrides: Record<string, unknown> = {}): Promise<DirectionItem> {
   return normalizeItem({
     id: 'rec-1', title: '到期方向', nextStep: '实现下一步', priority: 'P0', intervalMin: 60,
     authorization: '自主', collaboration: 'sparse', approval: '已通过', currentStage: '开发',
     lastRun: null, repoPath,
+    ...overrides,
   })
 }
 
@@ -132,7 +133,7 @@ describe('PatrolRunner write-back idempotency', () => {
       // A fresh Engine each round models a restart: the in-process dedup Map is empty again.
       const runner = new PatrolRunner({
         source, engine: admittingEngine(), dispatcher, now: NOW,
-        writebackLedger: ledger, writebackScope: SCOPE,
+        writebackLedger: ledger, scope: SCOPE,
       })
       await runner.runOnce()
     }
@@ -147,10 +148,14 @@ describe('PatrolRunner write-back idempotency', () => {
     const dispatcher = new DetailDispatcher()
     const run = () => new PatrolRunner({
       source, engine: admittingEngine(), dispatcher, now: NOW,
-      writebackLedger: ledger, writebackScope: SCOPE,
+      writebackLedger: ledger, scope: SCOPE,
     }).runOnce()
 
     await run()
+    // 行变了 = 新活：新的 trigger id → 重新派活 → 结果（payload）也变了 → 写回账本认得出，
+    // 于是再写一次。（行没变就不再重派：那正是派活账本要掐掉的重复，见
+    // tests/dispatch-ledger.spec.ts。）
+    source.rows = [await fixture(dir, { nextStep: '实现下一步（改过）' })]
     dispatcher.detail = 'logged with new evidence'
     await run()
     expect(source.writes).toHaveLength(2)
@@ -166,7 +171,7 @@ describe('PatrolRunner write-back idempotency', () => {
     const errors: string[] = []
     const run = () => new PatrolRunner({
       source, engine: admittingEngine(), dispatcher: new DetailDispatcher(), now: NOW,
-      writebackLedger: ledger, writebackScope: SCOPE,
+      writebackLedger: ledger, scope: SCOPE,
       onWriteBackError: (id) => errors.push(id),
     }).runOnce()
 
@@ -186,7 +191,7 @@ describe('PatrolRunner write-back idempotency', () => {
     const run = (tableId: string) => new PatrolRunner({
       source, engine: admittingEngine(), dispatcher: new DetailDispatcher(), now: NOW,
       writebackLedger: ledger,
-      writebackScope: { kind: 'bitable', baseToken: 'base-a', tableId },
+      scope: { kind: 'bitable', baseToken: 'base-a', tableId },
     }).runOnce()
 
     await run('tbl-1')
@@ -204,7 +209,7 @@ describe('PatrolRunner write-back idempotency', () => {
     const source = new CountingSource([await fixture(dir)])
     const runner = new PatrolRunner({
       source, engine: admittingEngine(), dispatcher: new DetailDispatcher(), now: NOW,
-      writebackLedger: new WritebackLedger({ path: ledgerPath }), writebackScope: SCOPE,
+      writebackLedger: new WritebackLedger({ path: ledgerPath }), scope: SCOPE,
     })
     await expect(runner.runOnce()).rejects.toThrow(/WritebackLedger: corrupt line/)
     expect(source.writes).toHaveLength(0)
