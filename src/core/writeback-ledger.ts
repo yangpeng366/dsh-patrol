@@ -24,7 +24,7 @@
  *     useless after a restart, which is the very gap it exists to close.
  */
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 
 /** Default ledger location; relative paths resolve against the process working directory. */
@@ -180,6 +180,41 @@ export function parseWritebackLedger(text: string): WritebackLedgerEntry[] {
   return entries
 }
 
+
+/**
+ * Whether the ledger path is broken because the path above it is a file, not a directory.
+ *
+ * `statSync` is the discriminator the platforms agree on: it throws `ENOENT` when the parent
+ * does not exist (the ledger has simply not been created yet) and succeeds when the parent
+ * exists — a directory (fine) or a file (the shape is broken).
+ */
+function ledgerParentPathIsBroken(ledgerPath: string): boolean {
+  try {
+    return !statSync(dirname(ledgerPath)).isDirectory()
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code
+    // The parent does not exist: the ledger has not appeared yet. Not a fault.
+    if (code === 'ENOENT') return false
+    // ENOTDIR (a file stands where a directory has to be): the shape is broken.
+    return true
+  }
+}
+
+/**
+ * The error for a ledger path whose shape is broken.
+ *
+ * It is wrapped rather than rethrown so that the two platforms say the same thing about the
+ * same state (Windows reports `ENOENT`, Linux `ENOTDIR`) and so the message names the real
+ * fault instead of "no such file". The original error is kept as `cause`. The wrapper carries
+ * **no** `code` on purpose: a caller that treats `ENOENT` as "no ledger yet" must not be able
+ * to mistake this for one.
+ */
+function brokenLedgerPathError(ledgerPath: string, cause: unknown): Error {
+  return new Error(
+    `WritebackLedger: ledger path is broken (the path above it is a file, not a directory): ${ledgerPath}`,
+    { cause },
+  )
+}
 /** Append-only JSONL ledger of successful write-backs. */
 export class WritebackLedger {
   readonly path: string
@@ -190,14 +225,35 @@ export class WritebackLedger {
     this.now = options.now ?? (() => new Date())
   }
 
-  /** Reads all committed entries. Missing file = empty; corrupt file throws (fail-closed). */
+  /**
+   * Reads all committed entries.
+   *
+   * A missing file is an empty ledger; a corrupt file throws (fail-closed). So does a ledger
+   * whose *path* is broken — the parent path is a file, not a directory, so the ledger can
+   * never be a file. That is a broken environment, not an empty ledger: taking it for an empty
+   * one would replay every write-back that already happened.
+   *
+   * The two have to be told apart, and the platforms disagree on the error code: Linux reports
+   * `ENOTDIR` for a path whose parent is a file, Windows reports `ENOENT` — the very same code a
+   * genuinely absent file produces. So `ENOENT` is resolved once more, and the parent decides.
+   *
+   * The runner's handling of a read failure is unchanged by this: it propagates out of
+   * `runOnce()`, so a broken ledger path stops the round — the same thing a corrupt line does.
+   */
   read(): WritebackLedgerEntry[] {
     let text: string
     try {
       text = readFileSync(this.path, 'utf8')
     } catch (cause) {
       const error = cause as NodeJS.ErrnoException
-      if (error.code === 'ENOENT') return []
+      if (error.code === 'ENOENT') {
+        // The file is not there — but Windows says the same when a path *above* it is a file,
+        // so the parent decides which of the two this is.
+        if (!ledgerParentPathIsBroken(this.path)) return []
+        throw brokenLedgerPathError(this.path, error)
+      }
+      // ENOTDIR: Linux reports the broken shape straight away — the same fault, said differently.
+      if (error.code === 'ENOTDIR') throw brokenLedgerPathError(this.path, error)
       throw error
     }
     return parseWritebackLedger(text)
@@ -236,6 +292,13 @@ export class WritebackLedger {
     }
     const line = `${JSON.stringify(entry)}\n`
     try {
+      // The parent directory is created when it is missing — that is the normal "the ledger
+      // shows up for the first time" path, and it is left alone. When the parent path is a
+      // *file*, mkdir fails (`EEXIST` / `ENOTDIR`): the append is recorded as a failure, the
+      // runner reports it through `onLedgerError`, and the next round writes that row back
+      // again — the trade-off already recorded in `docs/dispatch-ledger.md` (§6). (A path whose
+      // shape is broken is refused one step earlier, at read time: the round stops instead of
+      // taking the ledger for an empty one.)
       mkdirSync(dirname(this.path), { recursive: true })
       appendFileSync(this.path, line, { encoding: 'utf8' })
       return { ok: true, path: this.path, bytes: Buffer.byteLength(line, 'utf8') }

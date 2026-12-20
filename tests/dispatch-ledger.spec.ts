@@ -17,7 +17,9 @@ import {
   dispatchLedgerPathFromEnv,
   dispatchTargetKey,
   parseDispatchLedger,
+  type DispatchPayload,
   type DispatchTarget,
+  type LedgerAppendResult,
 } from '../src/core/dispatch-ledger.ts'
 import { DirectionPolicy } from '../src/core/policy.ts'
 import { WritebackLedger } from '../src/core/writeback-ledger.ts'
@@ -82,6 +84,29 @@ function admittingEngine(): Engine {
 /** Each round gets its own write-back ledger, so one test cannot suppress another's write. */
 function writebackLedger(dir: string): WritebackLedger {
   return new WritebackLedger({ path: join(dir, 'writeback-ledger.jsonl'), now: NOW })
+}
+
+/**
+ * A dispatch ledger whose append always fails.
+ *
+ * It isolates the runner's error routing from the platform difference in how a broken path
+ * reports itself (Windows `ENOENT`, Linux `ENOTDIR`): the append failure is the same on both.
+ */
+class RefusingDispatchLedger extends DispatchLedger {
+  /** How many times the runner tried to record a dispatch. */
+  attempts = 0
+
+  override record(
+    _target: DispatchTarget,
+    _triggerId: string,
+    _roundId: string,
+    _ticketId: string,
+    _itemId: string,
+    _payload?: DispatchPayload,
+  ): LedgerAppendResult {
+    this.attempts += 1
+    return { ok: false, path: this.path, error: new Error('append refused by the test') }
+  }
 }
 
 describe('dispatch-ledger keys and parsing', () => {
@@ -341,24 +366,82 @@ describe('PatrolRunner dispatch idempotency', () => {
     expect(dispatcher.tickets).toHaveLength(0)
   })
 
-  it('reports a failed ledger append instead of breaking the round', async () => {
+  it('records a failed ledger append as a value, not an exception', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dispatch-append-fail-'))
+    // A path that cannot be written to: the parent path exists as a file, so the ledger can
+    // never become a file. mkdir fails with `EEXIST` on both platforms (the file is already
+    // there) and the append never runs — which is what makes this case platform-independent.
+    const blocked = join(dir, 'not-a-dir')
+    await writeFile(blocked, 'x', 'utf8')
+    const ledger = new DispatchLedger({ path: join(blocked, 'ledger.jsonl'), now: NOW })
+
+    const result = ledger.record(SCOPE, 'trg_rec-1_abc', 'rnd-1', 'tkt_a', 'rec-1', {
+      currentStage: '开发',
+      achievement: 'logged tkt_a',
+    })
+
+    // The failure is a value, not a throw: the caller can carry on and report it.
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('the append should have failed')
+    expect(result.path).toBe(ledger.path)
+    expect(result.error).toBeInstanceOf(Error)
+    // And nothing was written: there is no ledger file behind that path.
+    await expect(readFile(ledger.path)).rejects.toThrow()
+  })
+
+  it('routes a failed ledger append to onDispatchLedgerError without breaking the round', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dispatch-append-report-'))
     const source = new CountingSource([await fixture(dir)])
     const dispatcher = new CountingDispatcher()
     const errors: string[] = []
-    // A path that cannot be written to: the directory exists as a file.
+    // The append fails, but not because of the platform: the ledger is told to refuse it.
+    const ledger = new RefusingDispatchLedger({ path: join(dir, 'dispatch-ledger.jsonl'), now: NOW })
+    const runner = new PatrolRunner({
+      source, engine: admittingEngine(), dispatcher, now: NOW,
+      writebackLedger: writebackLedger(dir), dispatchLedger: ledger, scope: SCOPE,
+      onDispatchLedgerError: (_error, path) => errors.push(path),
+    })
+
+    const summary = await runner.runOnce()
+
+    // The work went out and the round finished normally: a ledger that cannot be written is
+    // reported, not thrown — the next round dispatches that row again.
+    expect(summary.admitted).toBe(1)
+    expect(dispatcher.tickets).toHaveLength(1)
+    expect(source.writes).toHaveLength(1)
+    // The failure was reported once, with the ledger's path.
+    expect(errors).toEqual([ledger.path])
+    expect(ledger.attempts).toBe(1)
+  })
+
+  it('fails closed on a broken ledger path: reading throws instead of returning an empty ledger', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dispatch-broken-path-'))
+    // The parent path is a file: the ledger can never be a file, so this is a broken
+    // environment, not an empty ledger. Windows reports `ENOENT` for it and Linux `ENOTDIR` —
+    // the read has to throw on both, or a broken path replays every dispatch that happened.
     const blocked = join(dir, 'not-a-dir')
     await writeFile(blocked, 'x', 'utf8')
+    const ledger = new DispatchLedger({ path: join(blocked, 'ledger.jsonl'), now: NOW })
+
+    expect(() => ledger.read()).toThrow(/ledger path is broken/)
+  })
+
+  it('fails closed on a broken ledger path: the round rejects, nothing is dispatched', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dispatch-broken-round-'))
+    const blocked = join(dir, 'not-a-dir')
+    await writeFile(blocked, 'x', 'utf8')
+    const source = new CountingSource([await fixture(dir)])
+    const dispatcher = new CountingDispatcher()
     const runner = new PatrolRunner({
       source, engine: admittingEngine(), dispatcher, now: NOW,
       writebackLedger: writebackLedger(dir),
       dispatchLedger: new DispatchLedger({ path: join(blocked, 'ledger.jsonl'), now: NOW }),
       scope: SCOPE,
-      onDispatchLedgerError: (_error, path) => errors.push(path),
     })
-    const summary = await runner.runOnce()
-    expect(summary.admitted).toBe(1)
-    expect(dispatcher.tickets).toHaveLength(1)
-    expect(errors).toHaveLength(1)
+
+    // The ledger cannot be read, so the round stops before anything goes out — the same
+    // answer a corrupt ledger gives, and the same on both platforms.
+    await expect(runner.runOnce()).rejects.toThrow(/ledger path is broken/)
+    expect(dispatcher.tickets).toHaveLength(0)
   })
 })

@@ -103,6 +103,18 @@ describe('writeback-ledger keys and parsing', () => {
     expect(writebackLedgerPathFromEnv({})).toBe(DEFAULT_WRITEBACK_LEDGER_PATH)
   })
 
+  it('fails closed on a broken ledger path: reading throws instead of returning an empty ledger', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ledger-broken-path-'))
+    // The parent path is a file: the ledger can never be a file. That is a broken environment,
+    // not an empty ledger — taking it for one would replay every write-back that happened.
+    // Windows reports `ENOENT` for it and Linux `ENOTDIR`: the read has to throw on both.
+    const blocked = join(dir, 'not-a-dir')
+    await writeFile(blocked, 'x', 'utf8')
+    const ledger = new WritebackLedger({ path: join(blocked, 'ledger.jsonl'), now: NOW })
+
+    expect(() => ledger.read()).toThrow(/ledger path is broken/)
+  })
+
   it('appends only successful entries, UTF-8 without BOM', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ledger-append-'))
     const ledger = new WritebackLedger({ path: join(dir, 'ledger.jsonl'), now: NOW })
