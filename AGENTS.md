@@ -77,7 +77,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
 | `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
 | `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
-| `tests/` | 36 个文件 / 508 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `tests/` | 36 个文件 / 512 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -85,7 +85,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（36 files / 508 tests）
+pnpm test               # vitest run（36 files / 512 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 node scripts/same-repo-rehearsal.ts   # 同仓单线程演练：5 场景全 PASS 退出码 0，任一失败退出码 1
@@ -190,7 +190,7 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 | 步 | 命令 | 通过标志 |
 | --- | --- | --- |
 | `typecheck` | `pnpm typecheck` | 退出码 0（`tsc --noEmit` 零错） |
-| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 36 文件 / 508 例全过；同一轮顺带落下 `vitest-junit.xml` |
+| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 36 文件 / 512 例全过；同一轮顺带落下 `vitest-junit.xml` |
 | `decision prompt + parser` | `pnpm exec vitest run tests/parse-decision.spec.ts` | 退出码 0 |
 | `release check` | `node scripts/release-check.mjs` | 打印 `RESULT: PASS`（含 tarball 条目数 / 字节数 / sha256） |
 | `same-repo rehearsal` | `node scripts/same-repo-rehearsal.ts` | `scenarios=5 passed=5 failed=0`，退出码 0 |
@@ -506,6 +506,12 @@ node src/cli.ts report <id> --stage "已实现" --force --source local-json --ta
   并把那一轮的结果（stage + 成就）一起存下——写回若没落进行里，从账本补交（writeback-ledger 说了算
   落没落），不必重派。`tests/dispatch-ledger.spec.ts` 15 例钉住：跨重启不重派、行变则新活、写回补交、
   失败不记账、换表换键空间、假行不占键、损坏即抛。人工写回（`patrol report`）不经此账本——只覆盖自动轮次。
+- 跨平台坑（f2a58f9 CI 红）：同一个「父路径是文件」的账本路径，Linux 的 readFileSync 报 ENOTDIR（read() 直接抛 →
+  轮次崩），Windows 报 ENOENT（被当成空账 → 继续派活）——同一状态两个平台行为相反。修：ENOENT 时再 stat 父路径
+  （statSync）——父是文件就抛 ledger path is broken（包装错误不带 code），ENOTDIR 同路；dispatch / writeback
+  两侧同构。`tests/dispatch-ledger.spec.ts` 的「failed ledger append」拆成三条跨平台用例（record 返 {ok:false} /
+  注入桩走 onDispatchLedgerError / 坏路径 read() 抛），`tests/writeback-ledger.spec.ts` 添一条坏路径护栏。
+
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前五条要全绿，改口径或查日志时再跑后面的：

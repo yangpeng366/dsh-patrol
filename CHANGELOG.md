@@ -21,7 +21,18 @@
   `dispatchedEntries`，已派过的 trigger 不再 `receive`；派活成功后入账，并把那一轮的结果（stage + 成就）
   一起存下——写回若没落进行里，从账本补交，不必重派（`writeback-ledger` 说了算它落没落）。假行不占键；
   人工写回（`patrol report`）不经此账本，只覆盖自动轮次（`docs/dispatch-ledger.md`）。
-  测试：`tests/dispatch-ledger.spec.ts` 15 例；全仓 36 文件 508 例、typecheck 零错。
+  测试：`tests/dispatch-ledger.spec.ts` 18 例；全仓 36 文件 512 例、typecheck 零错。
+
+### Fixed
+
+- **账本路径坏了 ≠ 空账（跨平台一致）。** `DispatchLedger.read()` / `WritebackLedger.read()` 原先把 `ENOENT`
+  一律当「还没有账本 → 空」。同一个「父路径是文件」的账本路径：Linux 的 `readFileSync` 报 `ENOTDIR`
+  （直接抛 → 轮次崩），Windows 报 `ENOENT`（被当成空账 → 继续派活）——同一状态、两个平台行为相反。
+  现在 `ENOENT` 时再 stat 父路径（`statSync`）：父是文件就抛 `... ledger path is broken`（包装错误不带
+  `code`，免得被当 ENOENT 吞掉），`ENOTDIR` 也归成同一句。`tests/dispatch-ledger.spec.ts` 把原来
+  「failed ledger append」一条拆成三条跨平台用例（record 返回 {ok:false} / 注入桩走 onDispatchLedgerError /
+  坏路径 read() 抛），`tests/writeback-ledger.spec.ts` 加一条坏路径护栏。全仓 36 文件 512 例。
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

@@ -756,11 +756,11 @@ Read more: `docs/direction-snapshot.md`.
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 508 tests
+pnpm test        # vitest run — 512 tests
 pnpm build       # tsdown
 ```
 
-Current state: 508 tests in 36 files; build produces `lib/index.js` + `lib/index.d.ts`.
+Current state: 512 tests in 36 files; build produces `lib/index.js` + `lib/index.d.ts`.
 The type gate reaches `scripts/` only through the import graph: a script that a test imports **is**
 type-checked — the in-flight `scripts/schedule-families.ts` in this tree is caught by
 `pnpm typecheck` exactly that way — while a script that is only ever run from the command line

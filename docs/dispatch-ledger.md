@@ -39,6 +39,7 @@ payload 变了才再写），派活的键是**内容寻址的 trigger id**（同
 - **只记成功**：派发失败不记账，下一轮（下一个进程）会重试；
 - **读时 fail-closed**：坏行直接抛错（`DispatchLedger: corrupt line N`），不当空账重放——
   空账等于把已经派过的活再派一遍；
+- **路径坏了 ≠ 空账**：eadFileSync 的 ENOENT 在 Windows 上还会兼报「父路径是文件」（Linux 报 ENOTDIR）。ead() 遇 ENOENT 时再 stat 父路径（statSync）——父是文件就抛 DispatchLedger: ledger path is broken（包装错误不带 code），ENOTDIR 也归成同一句；不当空账（否则把派过的活重放一遍）。writeback-ledger.read() 同构；	ests/writeback-ledger.spec.ts 有一条坏路径护栏；
 - **容忍末行截断**：崩在 append 中间的半行不是一条已提交的记录，丢掉即可；
 - **另存一个文件**，不塞进写回账本：一个是「活派出去了吗」，一个是「格子写回去了吗」，
   混在一起两边都难读。
