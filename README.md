@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/yangpeng366/dsh-patrol.svg)](https://github.com/yangpeng366/dsh-patrol/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/yangpeng366/dsh-patrol/verify.yml?branch=main)](https://github.com/yangpeng366/dsh-patrol/actions/workflows/verify.yml)
-[![npm](https://img.shields.io/badge/npm-0.1.0-blue)](https://github.com/yangpeng366/dsh-patrol/releases/tag/v0.1.0)
+[![version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/yangpeng366/dsh-patrol/releases/tag/v0.2.0)
 [![skills.sh](https://skills.sh/b/yangpeng366/dsh-patrol)](https://skills.sh/yangpeng366/dsh-patrol)
 
 A DeepSeek Harness plugin that turns a **row-based task source** — a 项目方向表 (project direction
@@ -121,7 +121,7 @@ skill 用到的四条命令——列行、看一行、回写一轮、解析一�
 ```bash
 patrol rows
 patrol row <record_id>
-patrol report <record_id> --stage "已实现" --next "补 CLI 测试" --achievement "做了什么，证据是什么"
+patrol report <record_id> --stage "已实现" --next "补 CLI 测试" --achievement "做了什么，证据是什么" [--force]
 patrol decide <回答文件>
 ```
 
@@ -132,6 +132,7 @@ patrol decide <回答文件>
 `--base-token` / `--table-id`（或 `PATROL_BASE_TOKEN` / `PATROL_TABLE_ID`）。`report` 默认把新结果
 追加到「外部成就」并标时间，`--replace` 才覆盖；`--achievement -` 从标准输入读，适合贴多行证据；
 `--json` 输出机器可读结果。退出码：0 成功，2 参数/配置/行不存在/回答格式不合规，1 运行期失败。
+`report` 也守日程三态：停跑（显式 0）或未填（无巡检间隔）的行默认拒写（退出码 2），确需写入加 `--force` 显式放行。
 
 ## 面向 Agent 的接入（Agent integration）
 
@@ -143,7 +144,7 @@ patrol decide <回答文件>
 用法：
   patrol rows [--json]
   patrol row <id> [--json]
-  patrol report <id> --stage <阶段> --next <下一行> [--achievement <文本|->] [--thread <id>] [--action-type <kind>] [--replace]
+  patrol report <id> --stage <阶段> --next <下一行> [--achievement <文本|->] [--thread <id>] [--action-type <kind>] [--replace] [--force]
   patrol decide <回答文件>
 
   decide                        读模型对 prompts/decide-next-action.md 的回答（动作: / 理由: /
@@ -154,6 +155,7 @@ patrol decide <回答文件>
 参数：
   --json                        输出机器可读的 JSON
   --replace                     覆盖“外部成就”，默认追加一条带时间的记录
+  --force                       人工写回停跑（0）或未填（无巡检间隔）的行时跳过日程检查
   --action-type <kind>          回写“动作类型”列，只接受 repo-code / repo-test / repo-doc / field-ops / release / secret / config / decision / unclear
                                 （大小写与首尾空白会归一化；其它值直接报错，不写表）
 
@@ -254,7 +256,7 @@ by one, and the resulting allowlist is in [`docs/policy-v3-allowlist.md`](docs/p
 
 ```yaml
 config:
-  policyVersion: v3
+  policyVersion: v4
   autonomousRepos:
     - 'E:\gitAll\openeyes'
 ```
@@ -632,8 +634,8 @@ Nothing is on a registry yet, so install the tarball this repo builds:
 
 ```powershell
 pnpm pack --pack-destination .\dist       # runs `prepare` first, so lib/ is built from src/
-pnpm add .\dist\dsh-patrol-0.1.0.tgz    # run in the project that hosts DSH
-# after the first publish: pnpm add dsh-patrol@0.1.0
+pnpm add .\dist\dsh-patrol-0.2.0.tgz    # run in the project that hosts DSH
+# after the first publish: pnpm add dsh-patrol@0.2.0
 ```
 
 The peers are supplied by the host, not by this package: `@deepseek-ai/cordis@4.0.5-alpha.1` and
@@ -754,11 +756,11 @@ Read more: `docs/direction-snapshot.md`.
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 456 tests
+pnpm test        # vitest run — 493 tests
 pnpm build       # tsdown
 ```
 
-Current state: 456 tests in 32 files; build produces `lib/index.js` + `lib/index.d.ts`.
+Current state: 493 tests in 35 files; build produces `lib/index.js` + `lib/index.d.ts`.
 The type gate reaches `scripts/` only through the import graph: a script that a test imports **is**
 type-checked — the in-flight `scripts/schedule-families.ts` in this tree is caught by
 `pnpm typecheck` exactly that way — while a script that is only ever run from the command line

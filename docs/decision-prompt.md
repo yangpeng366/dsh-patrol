@@ -33,7 +33,7 @@
 | `description` | `description` | 这一行要做什么 |
 | `nextStep` | `nextStep` | 方向表「下一步」原文 |
 | `priority` | `priority` | `P0` / `P1` / `P2` |
-| `intervalMin` | `intervalMin` | 0 或空 = 停跑，提示词要求写「待人工确认」 |
+| `intervalMin` | `intervalMin` | 0 = 停跑（理由写「该行已停跑」）；空 / 缺列 = 未填（理由写「该行未填巡检间隔」）；两者都写「待人工确认」 |
 | `threadId` | `threadId` | 续跑会话 |
 | `fake` | `fake` | `true` 时只给可逆动作 |
 | `lastRun` | `lastRun` | 上一轮时间 |

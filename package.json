@@ -2,7 +2,7 @@
   "name": "dsh-patrol",
   "author": "yangpeng <yangpeng@sobey.com>",
   "license": "MIT",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": false,
   "description": "A DSH plugin that turns a row-based task source (Feishu Bitable / local JSON) into DSH-native Triggers, admits them under a versioned Policy, opens Tickets and dispatches bounded work — the superagent domain model wired to a real spreadsheet source.",
   "keywords": [

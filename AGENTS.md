@@ -76,7 +76,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
 | `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
 | `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
-| `tests/` | 33 个文件 / 470 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `tests/` | 35 个文件 / 493 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -84,7 +84,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（33 files / 470 tests）
+pnpm test               # vitest run（35 files / 493 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 node scripts/same-repo-rehearsal.ts   # 同仓单线程演练：5 场景全 PASS 退出码 0，任一失败退出码 1
@@ -189,7 +189,7 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 | 步 | 命令 | 通过标志 |
 | --- | --- | --- |
 | `typecheck` | `pnpm typecheck` | 退出码 0（`tsc --noEmit` 零错） |
-| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 33 文件 / 470 例全过；同一轮顺带落下 `vitest-junit.xml` |
+| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 35 文件 / 493 例全过；同一轮顺带落下 `vitest-junit.xml` |
 | `decision prompt + parser` | `pnpm exec vitest run tests/parse-decision.spec.ts` | 退出码 0 |
 | `release check` | `node scripts/release-check.mjs` | 打印 `RESULT: PASS`（含 tarball 条目数 / 字节数 / sha256） |
 | `same-repo rehearsal` | `node scripts/same-repo-rehearsal.ts` | `scenarios=5 passed=5 failed=0`，退出码 0 |

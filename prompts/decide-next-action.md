@@ -15,7 +15,7 @@ repoPath: <本地仓库路径；无仓留空>
 description: <这一行要做什么>
 nextStep: <方向表「下一步」原文>
 priority: <P0 ｜ P1 ｜ P2>
-intervalMin: <分钟；0 表示停跑>
+intervalMin: <分钟；0 表示停跑，空或缺列表示未填>
 threadId: <续跑会话 id，可空>
 fake: <true ｜ false，是否只做 dry-run>
 lastRun: <ISO 时间，上一轮何时跑过>
@@ -45,8 +45,9 @@ actionType: <「动作类型」列原文；空表示没填>
 - 信息够、动作可逆（读文件、写本地文件、跑离线测试）→ `人工介入: 否`。
 - 有外部副作用（发布、git push、改生产、花钱、发消息）或缺关键输入，或 `nextStep` 与
   `currentStage` / `achievement` 互相矛盾 → `人工介入: 是`，并在动作里写清要人定哪一条。
-- `intervalMin` 为 0 或空 → 动作写 `待人工确认`，`人工介入: 是`，理由写「该行已停跑」。
-  停跑的行不替它找活干。
+- `intervalMin` 为 0 → 动作写 `待人工确认`，`人工介入: 是`，理由写「该行已停跑」。
+- `intervalMin` 为空或没填 → 动作写 `待人工确认`，`人工介入: 是`，理由写「该行未填巡检间隔」。
+  停跑与未填的行都不替它找活干。
 - `fake: true` → 只给可逆的读或试运行动作，不给写操作。
 - `actionType` 非空时，动作必须落在该类型允许的范围内；为空时不要替人补一个类型。
   「动作类型」的取值以 `src/core/action-vocabulary.ts` 的词表为准——本提示词不复制词表，

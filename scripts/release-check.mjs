@@ -30,9 +30,9 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -125,10 +125,74 @@ function listTarballs(dir) {
   return found.sort()
 }
 
+/**
+ * Runs `tar` on the tarball, from the directory that holds it.
+ *
+ * The tarball lives in the system temp directory, so its absolute path on Windows starts with a
+ * drive letter (`C:\Users\...`). GNU tar reads the colon in a file argument as the `host:path`
+ * separator and tries to reach a host named `C`, which fails with "Cannot connect to C: resolve
+ * failed" — a path-shape failure that says nothing about the archive. The same colon poisons `-C`.
+ *
+ * So tar runs with its working directory set to the tarball's own directory and is given the bare
+ * file name: no colon, no host, and the one form that GNU tar, the bsdtar shipped with Windows 10+
+ * and the tar of a Linux/macOS CI box all understand. The extraction then lands in that same
+ * directory, which is where the script wants it.
+ */
+function tarIn(tarball, args) {
+  return run(`tar ${args.join(' ')} ${quoteArg(basename(tarball))}`, { cwd: dirname(tarball) })
+}
+
+/**
+ * The first bytes of a file, or null when it cannot be read at all — the difference between "tar
+ * could not open this path" and "tar opened it and the bytes inside are wrong".
+ */
+function readHead(file, length) {
+  let fd
+  try {
+    fd = openSync(file, 'r')
+    const buffer = Buffer.alloc(length)
+    const read = readSync(fd, buffer, 0, length, 0)
+    return buffer.subarray(0, read)
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd)
+      } catch {
+        /* the read already told us what we needed */
+      }
+    }
+  }
+}
+
+/**
+ * Says which of the two failure kinds happened: the path the tool could not open, or the bytes
+ * that are not a readable gzip stream. "Cannot connect to C" is a path; "gzip: ..." is an archive.
+ */
+function tarFailureHint(tarball, stderr) {
+  const text = String(stderr ?? '')
+  if (/cannot connect|resolve failed|failed to connect|connection refused|no such host|host name/i.test(text)) {
+    return ' · 路径形态问题：tar 把冒号当 host:path 解析（Windows 盘符 C: 被当成主机名），与归档本身无关'
+  }
+  const head = readHead(tarball, 2)
+  if (head === null) return ' · 路径形态问题：tar 打不开这个文件（路径不存在或形态不对）'
+  if (head.length < 2 || head[0] !== 0x1f || head[1] !== 0x8b) {
+    return ' · 归档本身坏了：文件头不是 gzip 魔数 1f 8b'
+  }
+  if (/gzip:|unexpected end of file|not in gzip format/i.test(text)) {
+    return ' · 归档本身坏了：gzip 解压失败（文件被截断，或根本不是 gzip 流）'
+  }
+  return ' · 归档本身坏了：gzip 头正常，但 tar 解析不了条目（内容被截断或损坏）'
+}
+
 function tarEntries(tarball) {
-  const result = run(`tar -tzf ${quoteArg(tarball)}`)
+  const result = tarIn(tarball, ['-tzf'])
   if (result.error) throw new Error(`tar could not run: ${result.error.message}（Windows 10+ 自带 bsdtar；Linux/macOS 由系统提供）`)
-  if (result.status !== 0) throw new Error(`tar -tzf failed (exit ${result.status}): ${(result.stderr ?? '').trim()}`)
+  if (result.status !== 0) {
+    const stderr = (result.stderr ?? '').trim()
+    throw new Error(`tar -tzf failed (exit ${result.status}): ${stderr}${tarFailureHint(tarball, stderr)}`)
+  }
   return (result.stdout ?? '')
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -331,9 +395,11 @@ function main(argv) {
 
     // 4 — unpack, then start the CLI with no repo node_modules anywhere on the resolution path.
     process.stdout.write('\n[4/5] unpacked CLI\n')
-    const extract = run(`tar -xzf ${quoteArg(tarball)} -C ${quoteArg(tempDir)}`)
+    // The tarball sits in the temp directory and unpacks beside itself, into `package/`.
+    const extract = tarIn(tarball, ['-xzf'])
     if (extract.status !== 0) {
-      fail('unpack', `tar -xzf exited ${extract.status ?? '(no status)'}: ${(extract.stderr ?? '').trim()}`)
+      const stderr = (extract.stderr ?? '').trim()
+      fail('unpack', `tar -xzf exited ${extract.status ?? '(no status)'}: ${stderr}${tarFailureHint(tarball, stderr)}`)
       return finish(summary, failures, tempDir, options)
     }
     // npm/pnpm tarballs always unpack into `package/`, next to the tarball itself.
