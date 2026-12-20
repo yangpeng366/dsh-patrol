@@ -137,6 +137,10 @@ export function createEngine(
   config: PatrolConfig,
   options: {
     assessor?: Assessor
+    /**
+     * Kept for API compatibility with callers that build the Engine and Runner together.
+     * Dispatch ownership belongs to PatrolRunner, which has the source row and durable ledger.
+     */
     dispatcher?: Dispatcher
     onDecision?: (decision: DecisionRecord) => void
     /** When present, every decision is also appended to this log. */
@@ -149,14 +153,12 @@ export function createEngine(
     autonomousRepos: config.autonomousRepos,
     allowAnyRepo: config.allowAnyRepo,
   })
-  const dispatcher = options.dispatcher ?? new LogDispatcher()
   const decisionLog = options.decisionLog
   return new Engine({
     policy,
     assessor: options.assessor ?? defaultAssessor(config.acceptMode),
     acceptMode: config.acceptMode,
     stoppedHeartbeatMs: config.stoppedHeartbeatMs,
-    sink: { start: (ticket, _assignment) => { void dispatcher.dispatch(ticket, { fake: false }) } },
     onDecision: (decision) => {
       options.onDecision?.(decision)
       // A failed append is reported through the log's own onError callback; the patrol goes on.

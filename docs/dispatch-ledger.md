@@ -39,7 +39,8 @@ payload 变了才再写），派活的键是**内容寻址的 trigger id**（同
 - **只记成功**：派发失败不记账，下一轮（下一个进程）会重试；
 - **读时 fail-closed**：坏行直接抛错（`DispatchLedger: corrupt line N`），不当空账重放——
   空账等于把已经派过的活再派一遍；
-- **路径坏了 ≠ 空账**：eadFileSync 的 ENOENT 在 Windows 上还会兼报「父路径是文件」（Linux 报 ENOTDIR）。ead() 遇 ENOENT 时再 stat 父路径（statSync）——父是文件就抛 DispatchLedger: ledger path is broken（包装错误不带 code），ENOTDIR 也归成同一句；不当空账（否则把派过的活重放一遍）。writeback-ledger.read() 同构；	ests/writeback-ledger.spec.ts 有一条坏路径护栏；
+- **路径形态坏了也抛错**：路径中间是文件时，Linux 读账报 `ENOTDIR`，Windows 报 `ENOENT`；
+  `read()` 会检查父路径并抛 `ledger path is broken`，不会把它当成缺失账本。否则空账会让已派过的活重派。
 - **容忍末行截断**：崩在 append 中间的半行不是一条已提交的记录，丢掉即可；
 - **另存一个文件**，不塞进写回账本：一个是「活派出去了吗」，一个是「格子写回去了吗」，
   混在一起两边都难读。
@@ -77,8 +78,9 @@ payload 变了才再写），派活的键是**内容寻址的 trigger id**（同
 
 - **账本只压「重派」，不压「重判」**：被账本压掉的行本轮不再进 Engine（连判决日志里也不见它）。
   它是被有意去掉的，不算丢失，但读日志的人会以为这一轮没考虑过它。
-- **入账失败即重派**：账本写不进去（磁盘满、路径不对）时，本轮报 `onDispatchLedgerError`
+- **入账失败即重派（只讲写侧）**：账本追加失败（例如磁盘满）时，本轮报 `onDispatchLedgerError`
   但不抛，下一轮会重派这一行。这是「账本写不进去」与「派活重复」之间必须承认的取舍。
+  **读侧坏路径不同**：若账本路径中间是文件，`read()` 抛错并使轮次失败；不能把它当成空账继续派活。
 - **派活账本只增不减**：文件随派发次数线性增长（每行另带结果文本，约 2 KB）。
   长期运行需要轮转策略，本轮没有。
 - **同一张表里 `local-json` 源没有表身份**：`kind=local-json` 时 `baseToken` / `tableId` 皆空，

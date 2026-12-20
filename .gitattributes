@@ -1,0 +1,5 @@
+# Normalise line endings for every checkout: the CI matrix checks out this repo on windows-latest
+# as well as ubuntu-latest. Without this, core.autocrlf turns text files into CRLF on Windows and
+# newline-sensitive assertions (content hashes, fixture text) fail for a reason that is not a bug
+# in the change under test.
+* text=auto eol=lf

@@ -2,9 +2,10 @@
 #
 # `node scripts/release-check.mjs` is the one command that answers "may this tarball ship?"
 # (README §Verification). Until this workflow existed it only ran on the author's machine, so a
-# clone had no way to tell whether `main` was green. These jobs run the same gate on a clean Linux
-# runner: same commands, same order, no `|| true`, no `continue-on-error`, no platform skip. A red
-# step here is a red clone.
+# clone had no way to tell whether `main` was green. These jobs run the same gate on a clean runner:
+# same commands, same order, no `|| true`, no `continue-on-error`, no platform skip. A red step
+# here is a red clone. The matrix is Node 22/24 x ubuntu-latest/windows-latest: the gate has to
+# hold on both Node lines and both OS families (a Windows-origin plugin; Node 24 is the next LTS).
 #
 # Two steps past the gate are about diagnosis, not about the verdict: the same-repo rehearsal is a
 # second gate of its own (one repo must never hold two open Tickets), and the artifact upload runs
@@ -29,9 +30,25 @@ permissions:
 
 jobs:
   verify:
-    name: release gate (node 22)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22
+            label: 'release gate (node 22)'
+          - os: ubuntu-latest
+            node: 24
+            label: 'release gate (node 24)'
+          - os: windows-latest
+            node: 22
+            label: 'release gate (node 22, windows)'
+          - os: windows-latest
+            node: 24
+            label: 'release gate (node 24, windows)'
     steps:
       - name: checkout
         uses: actions/checkout@v4
@@ -48,7 +65,7 @@ jobs:
       - name: node
         uses: actions/setup-node@v4
         with:
-          node-version: 22.x
+          node-version: ${{ matrix.node }}
           cache: pnpm
 
       # `--frozen-lockfile`, not a repair install: a lockfile that disagrees with package.json is a

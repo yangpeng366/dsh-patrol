@@ -9,29 +9,73 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **CI 矩阵：Node 24 与 Windows 两条腿。** `.github/workflows/verify.yml` 的 `verify` 从单腿
+  （ubuntu-latest × Node 22）改成 2×2 矩阵（`os: [ubuntu-latest, windows-latest]` ×
+  `node: [22, 24]`）。四个 job 各带自己的 `label` 保住必查 status check 的旧名：ubuntu/22 仍是
+  `release gate (node 22)` 一字未改，另三条 `release gate (node 24)` / `release gate (node 22, windows)` /
+  `release gate (node 24, windows)`。新增 `.gitattributes`（`* text=auto eol=lf`）压住 Windows 上
+  core.autocrlf 的 CRLF 噪声（否则换行敏感的断言会先红）。timeout-minutes 15 → 20。
+
+## [0.3.0] - 2026-12-20
+
 ### Added
 
-- **派活去重跨重启有效——派活账本。** 写回侧早有 `src/core/writeback-ledger.ts`，派活侧还只有进程内
-  `Engine.dispositions`：重启即清空 → 同一行重新过闸、重新 dispatch（外部副作用做两遍）。新增
-  `src/core/dispatch-ledger.ts`：append-only JSONL（默认 `.artifacts/dispatch-ledger.jsonl`，
-  `PATROL_DISPATCH_LEDGER` 可覆盖）、只记成功派发、读时 fail-closed、容忍末行截断。判重键
-  `targetKey = sha256(kind|baseToken|tableId|triggerId)`——trigger id 内容寻址
-  （`src/mapping.ts::itemToTrigger`），所以「行没变不重派、行变了当新活」与 Engine 的进程内判重同源；
-  `entryKey` 另含 roundId/ticketId 只作审计（roundId 进判重键就废了）。`runner.ts`：本轮先读
-  `dispatchedEntries`，已派过的 trigger 不再 `receive`；派活成功后入账，并把那一轮的结果（stage + 成就）
-  一起存下——写回若没落进行里，从账本补交，不必重派（`writeback-ledger` 说了算它落没落）。假行不占键；
-  人工写回（`patrol report`）不经此账本，只覆盖自动轮次（`docs/dispatch-ledger.md`）。
-  测试：`tests/dispatch-ledger.spec.ts` 18 例；全仓 36 文件 512 例、typecheck 零错。
+- **派活去重跨重启有效——派活账本。** 写回侧早有 `src/core/writeback-ledger.ts`（v0.2.0 引入），
+  派活侧还只有进程内 `Engine.dispositions`：重启即清空 → 同一行重新过闸、重新 dispatch（外部副作用
+  做两遍）。新增 `src/core/dispatch-ledger.ts`：
+  - **append-only JSONL**，一行一次派发，UTF-8 无 BOM；默认路径 `.artifacts/dispatch-ledger.jsonl`，
+   `PATROL_DISPATCH_LEDGER` 可覆盖（相对路径按进程 cwd 解析，生产部署宜给绝对路径）；
+  - **判重键** `targetKey = sha256(kind|baseToken|tableId|triggerId)`——trigger id 是内容寻址
+   （`src/mapping.ts::itemToTrigger`），所以「行没变不重派、行变了当新活」与 Engine 的进程内判重同源；
+   目标（表）是身份的一部分，**换表即换键空间**；`entryKey` 另含 roundId/ticketId，只作审计
+   （roundId 进判重键就废了——它每轮都变）；
+  - **只记成功派发**：派发失败不记账，下一轮（下一个进程）会重试；
+  - **坏行读时 fail-closed**：损坏行直接抛错，不当空账重放（空账等于把已经派过的活再派一遍）；
+   **容忍末行截断**——崩在 append 中间的半行从未提交，丢掉即可；
+  - `runner.ts`：本轮先读 `dispatchedEntries`，已派过的 trigger 不再 `receive`；派活成功后入账。
+   假行不占键（干跑没有外部副作用）；只覆盖自动轮次，人工写回（`patrol report`）不经此账本。
+- **写回从账本补交（不必重派）。** 写回原本搭在派活上：派完立刻写，重启若卡在两者之间结果就丢了，
+  而唯一的找回办法是**再派一次**——那正是要掐掉的重复。现在派活账本把那一轮的结果（stage + 成就）
+  一起存下，写回若没落进行里，从账本补交；写回账本说了算它落没落（`src/runner.ts:96-109`）。
+  口径与边界见 `docs/dispatch-ledger.md`。
+  测试：`tests/dispatch-ledger.spec.ts` 18 例；全仓 36 文件 513 例、typecheck 零错。
+
+### Changed
+
+- **破坏性：选项 `writebackScope` → `scope`。** 该选项现在是**两张账本共用的目标身份**（派活账本 +
+  写回账本），旧名只说「写回」已不实。v0.2.0 已带着 `writebackScope` 发布，故这是对外 API 的破坏性变更；
+  按 0.x 的惯例（破坏性变更走 minor）本次发 **0.3.0**。v0.2.0 的调用方需改名：`PatrolRunner` 的
+  `scope` 选项（`src/runner.ts:47`），形状不变（`{ kind, baseToken, tableId }`）。
 
 ### Fixed
 
-- **账本路径坏了 ≠ 空账（跨平台一致）。** `DispatchLedger.read()` / `WritebackLedger.read()` 原先把 `ENOENT`
-  一律当「还没有账本 → 空」。同一个「父路径是文件」的账本路径：Linux 的 `readFileSync` 报 `ENOTDIR`
-  （直接抛 → 轮次崩），Windows 报 `ENOENT`（被当成空账 → 继续派活）——同一状态、两个平台行为相反。
-  现在 `ENOENT` 时再 stat 父路径（`statSync`）：父是文件就抛 `... ledger path is broken`（包装错误不带
-  `code`，免得被当 ENOENT 吞掉），`ENOTDIR` 也归成同一句。`tests/dispatch-ledger.spec.ts` 把原来
-  「failed ledger append」一条拆成三条跨平台用例（record 返回 {ok:false} / 注入桩走 onDispatchLedgerError /
-  坏路径 read() 抛），`tests/writeback-ledger.spec.ts` 加一条坏路径护栏。全仓 36 文件 512 例。
+- **账本路径形态坏了要抛错，不能当「空账」。** `DispatchLedger.read()` / `WritebackLedger.read()` 原先把
+  `ENOENT` 一律当「还没有账本 → 空」。同一个「路径中间是文件」的账本路径：Linux 的 `readFileSync` 报
+  `ENOTDIR`（直接抛 → 轮次崩），Windows 报 `ENOENT`（被当成空账 → 继续派活）——同一状态、两个平台行为相反，
+  而 Windows 那条是危险的那条：旧实现把那种情况吞成空账，于是**整轮已派过的活被重派一遍**
+  （外部副作用做两遍）。现在 `ENOENT` 时再 stat 父路径（`statSync`）：父路径是文件就抛
+  `... ledger path is broken (the path above it is a file, not a directory)`（包装错误刻意不带 `code`，
+  免得又被当 `ENOENT` 吞成空账），`ENOTDIR` 归成同一句。**两张账本（Dispatch / Writeback）同改**。
+  `tests/dispatch-ledger.spec.ts` 把原来混合的「failed ledger append」用例拆开并补齐四条跨平台护栏：
+  record 返回 `{ok:false}`、注入桩走 `onDispatchLedgerError` 不打断轮次、坏路径 `read()` 抛错、
+  坏路径令整轮 reject 且不派活；`tests/writeback-ledger.spec.ts` 加一条坏路径护栏。全仓 36 文件 513 例。
+
+- **同一轮内同一张票被派两次——已修。** `createEngine()` 曾把 `sink.start` 接到 `dispatcher.dispatch(...)`，
+  而 `PatrolRunner` 自己也会派一次 → 一轮内同一张票两次派发（自 `e6e5d05` 起）。现在 `createEngine()`
+  不再装 sink（派活归 `PatrolRunner`——它才有行与持久账本）；`dispatcher` 选项留着只为 API 兼容。
+  `tests/runner.spec.ts` 新增用例：createEngine + PatrolRunner 共用一个 dispatcher 时，`dispatcher.seen`
+  只有 1 条（`src/index.ts`）。
+
+### Known limits
+
+- **① 账本只增不减。** 两个账本都随成功派发 / 写入次数增长，
+  长期运行需要轮转策略，本版没有。
+- **② 入账失败即重派。** 这是**写侧**的取舍：账本追加失败（例如磁盘满）时，本轮只报
+  `onDispatchLedgerError`（不抛——活已经派出去了），下一轮会重派该行。读侧不是同一件事：路径坏了是
+  **崩轮次**（见 `docs/dispatch-ledger.md` §2 与 §6）。
+- **③ 人工写回既不派活也不入账。** `patrol report` 不经派活账本（它也不派活），只覆盖自动轮次。
 
 ## [0.2.0] - 2026-12-20
 
@@ -504,5 +548,6 @@
 
 | 版本 | 日期 | Policy 默认 | 说明 |
 | --- | --- | --- | --- |
+| 0.3.0 | 2026-12-20 | `v4` | 持久派活账本 + 账本坏路径 fail-closed |
 | 0.2.0 | 2026-12-20 | `v4` | 日程三态 + 持久幂等账本 + 人工写回闸门 |
 | 0.1.0 | 2026-11-11 | `v3` | 首个可安装版本：失败即拒的仓库白名单、按仓的 `ticket-already-open`、多代 Ticket 保留 |

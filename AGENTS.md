@@ -59,7 +59,7 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `src/source/local-json.ts` | 本地 JSON 源（可写变体 `LocalJsonFileSource`） |
 | `src/cli.ts` | `patrol` 命令行：`rows` / `row` / `report` |
 | `src/index.ts` | 插件入口与 `Config`（zod） |
-| `src/runner.ts` | 一轮编排：读行 → due / stopped 分流 → 派发 → 写回 |
+| `src/runner.ts` | 一轮编排：读行 → due / stopped 分流 → 派发 → 写回；两本账共用 `scope` 目标身份（由 `writebackScope` 改名） |
 | `src/dispatch.ts` | Dispatcher：`log` / `codex` / `dsh` |
 | `schemas/item.schema.json` | item 契约（只作说明，刻意不写 enum） |
 | `scripts/release-check.mjs` | 发布自检：三道门 + 打包内容 + 解包 CLI 自检 + 版本一致 |
@@ -75,9 +75,10 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `docs/direction-snapshot.md` | 快照这件事：怎么拉、验哪五道闸、新旧两份快照的实测对照（84 → 110 行）与坑 |
 | `docs/schedule-semantics-20261219.md` | 日程三态口径：显式 `0` = 停跑、「未填」= 第三态；新旧 reason 对照、今日表上的 20 / 69 / 21 实测 |
 | `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
+| `docs/dispatch-ledger.md` | 派活账本口径与边界：键的粒度（为何是 trigger id）、落盘格式与失败语义、路径、为什么写回改为从账本补交、已知缺口 |
 | `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
 | `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
-| `tests/` | 36 个文件 / 512 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `tests/` | 36 个文件 / 513 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -85,7 +86,7 @@ Node ≥ 22.19（`node src/cli.ts` 直接跑 TypeScript 源码）。以下命令
 
 ```bash
 pnpm typecheck          # tsc --noEmit
-pnpm test               # vitest run（36 files / 512 tests）
+pnpm test               # vitest run（36 files / 513 tests）
 pnpm build              # tsdown → lib/index.js + lib/cli.js
 node scripts/release-check.mjs   # 0=PASS，1=某项检查失败，2=用法错；另有 --skip-steps / --keep-temp
 node scripts/same-repo-rehearsal.ts   # 同仓单线程演练：5 场景全 PASS 退出码 0，任一失败退出码 1
@@ -185,12 +186,12 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 `src/core/schedule.ts:22` / `:31`，不自造词）。确需人工写回那两态的行时加 `--force` 跳过检查。
 校验先于任何字段变更，不留半写（§2 第 4 条）。
 
-**CI 门禁清单**（`.github/workflows/verify.yml`，Linux runner；顺序即依赖，后一步依赖前一步的产物）：
+**CI 门禁清单**（`.github/workflows/verify.yml`，2×2 matrix：node 22/24 × ubuntu-latest/windows-latest；顺序即依赖，后一步依赖前一步的产物）：
 
 | 步 | 命令 | 通过标志 |
 | --- | --- | --- |
 | `typecheck` | `pnpm typecheck` | 退出码 0（`tsc --noEmit` 零错） |
-| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 36 文件 / 512 例全过；同一轮顺带落下 `vitest-junit.xml` |
+| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 36 文件 / 513 例全过；同一轮顺带落下 `vitest-junit.xml` |
 | `decision prompt + parser` | `pnpm exec vitest run tests/parse-decision.spec.ts` | 退出码 0 |
 | `release check` | `node scripts/release-check.mjs` | 打印 `RESULT: PASS`（含 tarball 条目数 / 字节数 / sha256） |
 | `same-repo rehearsal` | `node scripts/same-repo-rehearsal.ts` | `scenarios=5 passed=5 failed=0`，退出码 0 |
@@ -202,7 +203,7 @@ vitest；要带 reporter 只能直接调 `pnpm exec vitest run`，见 §7.23）�
 
 ## 7. 实践与调试（实测）
 
-下面二十六条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
+下面二十九条都是踩过之后才知道的：症状 → 原因 → 对策。只写实测如此的部分，能给的命令都给了。
 
 ### 7.1 动作类型有三条写路径，漏一条闸门就形同虚设
 
@@ -504,14 +505,32 @@ node src/cli.ts report <id> --stage "已实现" --force --source local-json --ta
   （换表换键空间）；`entryKey` 再含 roundId/ticketId 只作审计。只记成功派发；读时 fail-closed、容忍末行截断；
   假行不占键。`runner.ts`：本轮先读 `dispatchedEntries`，已派过的 trigger 不再 `receive`；派活成功后入账，
   并把那一轮的结果（stage + 成就）一起存下——写回若没落进行里，从账本补交（writeback-ledger 说了算
-  落没落），不必重派。`tests/dispatch-ledger.spec.ts` 15 例钉住：跨重启不重派、行变则新活、写回补交、
+  落没落），不必重派。`tests/dispatch-ledger.spec.ts` 18 例钉住：跨重启不重派、行变则新活、写回补交、
   失败不记账、换表换键空间、假行不占键、损坏即抛。人工写回（`patrol report`）不经此账本——只覆盖自动轮次。
 - 跨平台坑（f2a58f9 CI 红）：同一个「父路径是文件」的账本路径，Linux 的 readFileSync 报 ENOTDIR（read() 直接抛 →
   轮次崩），Windows 报 ENOENT（被当成空账 → 继续派活）——同一状态两个平台行为相反。修：ENOENT 时再 stat 父路径
   （statSync）——父是文件就抛 ledger path is broken（包装错误不带 code），ENOTDIR 同路；dispatch / writeback
-  两侧同构。`tests/dispatch-ledger.spec.ts` 的「failed ledger append」拆成三条跨平台用例（record 返 {ok:false} /
-  注入桩走 onDispatchLedgerError / 坏路径 read() 抛），`tests/writeback-ledger.spec.ts` 添一条坏路径护栏。
+  两侧同构。`tests/dispatch-ledger.spec.ts` 的混合「failed ledger append」用例拆开并补齐四条跨平台护栏
+  （record 返 {ok:false} / 注入桩走 onDispatchLedgerError 不打断轮次 / 坏路径 read() 抛 / 坏路径令整轮 reject
+  且不派活），`tests/writeback-ledger.spec.ts` 添一条坏路径护栏。
 
+### 7.28 同一轮内同一张票被派两次：createEngine 的 sink 与 runner 各派一次
+
+- 症状：插件路径里一轮同一张票看到两次派发——`createEngine()` 装的 `sink.start` 调 `dispatcher.dispatch(...)`，
+  `PatrolRunner` 又派一次（自 `e6e5d05` 起）。
+- 原因：派活的所有权没有单一归属：Engine（经 sink）与 Runner 各有一条路。
+- 对策：`createEngine()` 不再装 sink；派活归 `PatrolRunner`（它才有行与持久账本）。`dispatcher` 选项保留
+  只为 API 兼容。`tests/runner.spec.ts` 钉住：createEngine + PatrolRunner 共用一个 dispatcher 时
+  `dispatcher.seen` 只有 1 条。
+
+### 7.29 CI 矩阵加 Windows 腿：先落 .gitattributes，再把必查 check 的名字留住
+
+- 症状：给 CI 矩阵加 `windows-latest` 腿时，若仓库没有 `.gitattributes`，`core.autocrlf` 把每个文本文件
+  变成 CRLF，换行敏感的断言（内容哈希、fixture 文本）先红——红的不是被测改动。
+- 原因：仓库的换行策略一直靠 Linux 端 LF 与本地约定，没有落地；Windows checkout 会重写行尾。
+- 对策：`.gitattributes` 写 `* text=auto eol=lf` 把行尾钉在 LF；矩阵用 `include` + `label`（如
+  `'release gate (node 22)'` 一字不改）保住 branch protection 的必查 status check 名（换名会让 required
+  check 永远等不到）；`node-version` 走 `${{ matrix.node }}`，`timeout-minutes` 15 → 20。
 ### 本地自测怎么跑（仓内真实命令）
 
 Node ≥ 22.19，源码可直接跑（`node src/cli.ts`）。提交前五条要全绿，改口径或查日志时再跑后面的：

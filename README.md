@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/yangpeng366/dsh-patrol.svg)](https://github.com/yangpeng366/dsh-patrol/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/yangpeng366/dsh-patrol/verify.yml?branch=main)](https://github.com/yangpeng366/dsh-patrol/actions/workflows/verify.yml)
-[![version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/yangpeng366/dsh-patrol/releases/tag/v0.2.0)
+[![version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/yangpeng366/dsh-patrol/releases/tag/v0.3.0)
 [![skills.sh](https://skills.sh/b/yangpeng366/dsh-patrol)](https://skills.sh/yangpeng366/dsh-patrol)
 
 A DeepSeek Harness plugin that turns a **row-based task source** — a 项目方向表 (project direction
@@ -294,6 +294,56 @@ cell proves nothing — including a row with no such fact at all. The 68 rows we
 — 56 excluded, 10 approval, 2 read-only, 0 auto — in [`docs/policy-v4-triage.md`](docs/policy-v4-triage.md),
 which also names the one fact the Gate still cannot get (a structured action type) instead of guessing
 it from `下一步` prose. `acceptMode` stays `observe`; v4 only narrows what may enter assessment.
+
+## Idempotency ledgers（幂等账本）
+
+A round has two external side effects: it hands work to an executor, and it writes the result
+back into the row. Separate append-only JSONL ledgers let the next process recognize successful
+dispatches and writes instead of repeating them after a restart. Two ledgers, two questions:
+
+| Ledger | Answers | Default path | Override |
+| --- | --- | --- | --- |
+| dispatch ledger (`src/core/dispatch-ledger.ts`) | "has this unit of work already been handed to an executor?" | `.artifacts/dispatch-ledger.jsonl` | `PATROL_DISPATCH_LEDGER` |
+| write-back ledger (`src/core/writeback-ledger.ts`) | "has this row's cell already been written?" | `.artifacts/writeback-ledger.jsonl` | `PATROL_WRITEBACK_LEDGER` |
+
+Both are UTF-8 without BOM, both record **successes only** (a failed dispatch or write is not
+recorded, so the next round retries it), and both read **fail-closed**: a corrupt line throws instead of
+silently becoming an empty ledger — an empty ledger would replay every side effect that already
+happened. A path whose parent is a file also throws; it is not treated as a missing ledger. Both
+tolerate a truncated final line (a crash mid-append was never a committed entry). A relative path
+resolves against the *process working directory*, so a production deployment should set the
+environment variable to an absolute path.
+
+So **both** repeats are resolved: after a restart the same row is not written back a second time,
+and the same unit of work is not dispatched a second time. The dispatch key is
+`sha256(kind|baseToken|tableId|triggerId)`: the trigger id is content-addressed
+(`src/mapping.ts::itemToTrigger`), so an unchanged row keeps its key and a changed row gets a new one;
+the target is part of the key, so a different table is a different key space. The dispatch ledger also
+keeps that round's result, so a write-back that never landed is retried **from the ledger** rather
+than dispatching the work again. The write-back ledger is the judge there: it holds one line per
+*successful* write, so a write that failed leaves no trace and is tried again.
+
+**Known limits** (measured, not hidden):
+
+1. **The ledgers only grow.** Both files grow with the number of successful dispatches / writes;
+   a long-running deployment needs a rotation strategy, and this release has none.
+2. **A ledger that cannot be written means the row is dispatched again.** This is the *write* side:
+   the round reports `onDispatchLedgerError` and the next round dispatches that row again. The *read*
+   side is a different thing: a broken ledger path (the path above it is a file) throws and stops the
+   round, because a broken path must never be mistaken for an empty ledger.
+3. **A manual write-back (`patrol report`) neither dispatches nor is recorded.** The ledgers cover the
+   automatic rounds only.
+
+Fixed in 0.3.0: the within-round double dispatch is gone. `createEngine()` used to install a
+`sink.start` that called `dispatcher.dispatch(...)` while `PatrolRunner` dispatched the same ticket
+again (two dispatches per ticket per round, since the first commit `e6e5d05`). `createEngine()` no
+longer installs a sink; dispatch belongs to `PatrolRunner`, which has the row and the durable ledger.
+`tests/runner.spec.ts` pins one ticket → one dispatch (`dispatcher.seen` length 1).
+
+One breaking rename came with it: the runner option `writebackScope` is now `scope`, because it is
+the shared target identity of *both* ledgers and the old name only spoke of write-back. v0.2.0 shipped
+`writebackScope`, so v0.2.0 callers must rename it (the shape is unchanged: `{ kind, baseToken,
+tableId }`). Full wording: [`docs/dispatch-ledger.md`](docs/dispatch-ledger.md).
 
 ## Decision audit（决策审计）
 
@@ -593,9 +643,10 @@ Ticket 只在 `Engine` 的内存里（`ticketStore`），`ticket-already-open` �
   两个进程里各开一张票、各派发一次。闸门本身没问题，它只是看不到另一个进程。
 - **多行同仓不能按行分片。** 同一仓的两行会落到不同进程，`ticket-already-open` 同样失效；要并行就按
   **仓**分片，让一个仓的所有行只归一个实例。
-- **重启会重开。** Trigger id 是内容寻址的，但去重表也在内存里：进程重启后未改动的行重新成为 pending，
-  于是再开一代 ticket（`-r2` 只在旧 ticket 记录还在时出现，重启后又是新的 `tkt_…`）。先 `endTicket`
-  再重启，或先用 `observe` 观察一轮再决定。
+- **重启会重开。** Trigger id 是内容寻址的，但 Ticket 都在 `Engine` 的内存里：进程重启后未改动的行重新
+  成为 pending，于是再开一代 ticket（`-r2` 只在旧 ticket 记录还在时出现，重启后又是新的 `tkt_…`）。先 `endTicket`
+  再重启，或先用 `observe` 观察一轮再决定。**派活与写回的「不重做」不受此限**：两者都有持久账本，
+  见「Idempotency ledgers（幂等账本）」。
 - **审计按实例分文件。** 两个实例写同一个 `decisionLogPath` 不会把行写坏（一行一次 append），但计数会
   混在一起；每个实例给一个自己的 JSONL，读的时候才有意义。
 
@@ -634,8 +685,8 @@ Nothing is on a registry yet, so install the tarball this repo builds:
 
 ```powershell
 pnpm pack --pack-destination .\dist       # runs `prepare` first, so lib/ is built from src/
-pnpm add .\dist\dsh-patrol-0.2.0.tgz    # run in the project that hosts DSH
-# after the first publish: pnpm add dsh-patrol@0.2.0
+pnpm add .\dist\dsh-patrol-0.3.0.tgz    # run in the project that hosts DSH
+# after the first publish: pnpm add dsh-patrol@0.3.0
 ```
 
 The peers are supplied by the host, not by this package: `@deepseek-ai/cordis@4.0.5-alpha.1` and
@@ -756,21 +807,23 @@ Read more: `docs/direction-snapshot.md`.
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 512 tests
+pnpm test        # vitest run — 513 tests
 pnpm build       # tsdown
 ```
 
-Current state: 512 tests in 36 files; build produces `lib/index.js` + `lib/index.d.ts`.
+Current state: 513 tests in 36 files; build produces `lib/index.js` + `lib/index.d.ts`.
 The type gate reaches `scripts/` only through the import graph: a script that a test imports **is**
 type-checked — the in-flight `scripts/schedule-families.ts` in this tree is caught by
 `pnpm typecheck` exactly that way — while a script that is only ever run from the command line
 (`table-hygiene.ts`, `trigger-delta.ts`, `parse-decision.ts`) and every `.mjs` are not checked at
 all. See [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md).
 
-CI runs these four steps on every push to `main` and every pull request, on a clean `ubuntu-latest`
-runner with Node 22 (`.github/workflows/verify.yml`): `pnpm install --frozen-lockfile`, then
-`pnpm typecheck`, then `pnpm test`, then `node scripts/release-check.mjs`. There is no
-`continue-on-error` and no platform skip, so a red step there is a red clone.
+CI runs these four steps on every push to `main` and every pull request, on a clean runner
+(`.github/workflows/verify.yml`): `pnpm install --frozen-lockfile`, then `pnpm typecheck`, then
+`pnpm test`, then `node scripts/release-check.mjs`. The matrix is Node 22 and 24 x `ubuntu-latest`
+and `windows-latest` (four legs; the Node-22 Ubuntu leg keeps the required check name
+`release gate (node 22)`). There is no `continue-on-error` and no platform skip, so a red step there
+is a red clone. `.gitattributes` pins line endings to LF so the Windows legs see the same bytes.
 
 One command runs all three and then judges the artifact itself (`scripts/` is clone-only, so this is
 for a clone, not for an install):

@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Engine } from '../src/core/engine.ts'
 import { DecisionLog } from '../src/core/decision-log.ts'
+import { DispatchLedger } from '../src/core/dispatch-ledger.ts'
 import { DirectionPolicy } from '../src/core/policy.ts'
 import { WritebackLedger } from '../src/core/writeback-ledger.ts'
 import { LogDispatcher } from '../src/dispatch.ts'
+import { Config, createEngine } from '../src/index.ts'
 import { PatrolRunner } from '../src/runner.ts'
 import { LocalJsonFileSource, LocalJsonSource } from '../src/source/local-json.ts'
 
@@ -84,6 +86,28 @@ describe('PatrolRunner', () => {
     const second = await runner.runOnce()
     expect(second.admitted).toBe(0)
     expect(dispatcher.seen).toHaveLength(1)
+  })
+
+  it('dispatches a ticket once when createEngine and PatrolRunner share a dispatcher', async () => {
+    const { file, dir } = await fixture()
+    const dispatcher = new LogDispatcher()
+    const config = Config.parse({ allowAnyRepo: true, acceptMode: 'auto', policyVersion: 'v1' })
+    const engine = createEngine(config, { dispatcher })
+    const runner = new PatrolRunner({
+      source: new LocalJsonSource({ path: file }),
+      engine,
+      dispatcher,
+      now: () => new Date('2026-11-10T02:00:00.000Z'),
+      writebackLedger: isolatedLedger(dir),
+      dispatchLedger: new DispatchLedger({ path: join(dir, 'dispatch-ledger.jsonl') }),
+    })
+
+    const summary = await runner.runOnce()
+
+    expect(summary.admitted).toBe(1)
+    expect(summary.tickets).toHaveLength(1)
+    expect(dispatcher.seen).toHaveLength(1)
+    expect(dispatcher.seen[0]!.sourceItemId).toBe('rec-due')
   })
 
   it('writes the stage and the achievement back without touching the row\'s own next step', async () => {
