@@ -896,4 +896,4 @@ must be installed and authenticated separately. See `references/external-depende
 
 ## License
 
-MIT.
+This repository is licensed under [MITNC-1.0](LICENSE).
