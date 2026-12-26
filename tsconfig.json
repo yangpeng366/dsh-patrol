@@ -13,5 +13,11 @@
     "declaration": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts", "tsdown.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "tsdown.config.ts",
+    "scripts/**/*.ts",
+    "scripts/**/*.mts"
+  ]
 }

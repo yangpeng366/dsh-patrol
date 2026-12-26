@@ -1,12 +1,15 @@
 # 提案：把 `scripts\` 纳入类型门禁
 
-> 本文是一份**提案**，不是已落地的改动。本轮只做了「量化 + 判读 + 修掉仓内 3 处错」，
-> 没有改 `tsconfig.json`、没有改 `package.json`、没有改 `.github\**`。门槛该怎么设，
-> 写在 §4，由人点头。
+> **状态：第 2 步已落地（2026-12-26）**——`tsconfig.json` 的 include 已显式加入
+> `scripts/**/*.ts` 与 `scripts/**/*.mts`，13 个 `.ts` / `.d.mts` 文件逐个进 `tsc` 的程序
+> （`pnpm typecheck` 实测 0 错），门禁自证与脚本冒烟各有一道测试
+> （`tests/scripts-typecheck-gate.spec.ts` / `tests/scripts-smoke.spec.ts`）。
+> **第 1 步（`.mjs`）仍未落地**：6 个 `.mjs` 本体还在门禁外，路线见 §5。
+> 本文其余部分是当时的量化与判读记录，数字以 §1.1 为准。
 
 ## 0. 一句话
 
-`scripts\` 下 18 个文件**没有一个**在 `pnpm typecheck` 的覆盖里；把 `scripts\**\*.ts` 拉进
+`scripts\` 下 19 个文件**没有一个**在 `pnpm typecheck` 的覆盖里；把 `scripts\**\*.ts` 拉进
 同一份 tsconfig 量一遍，**只有 3 处错误**，全在同一行，且**一处都不会让脚本崩**——
 所以这不是一个「先欠了一屁股债」的仓库，而是一个「门禁缺席但代码恰好干净」的仓库。
 修完那 3 处，纳入门禁的即时代价是 **0**。
@@ -28,11 +31,11 @@ CI（`.github\workflows\verify.yml`）的 typecheck 步骤就是 `pnpm typecheck
 
 > `scripts\` 下的脚本**无论新增还是改动**，只要不碰 `src\` 与 `tests\`，类型错不会让 CI 变红。
 
-`scripts\` 目录实测 18 个文件：
+`scripts\` 目录实测 19 个文件：
 
 | 类别 | 个数 | 文件 |
 | --- | --- | --- |
-| `.ts` | 10 | `drift-fix-plan` / `dump-direction` / `local-json-round` / `parse-decision` / `scope-audit` / `scope-backfill` / `same-repo-rehearsal` / `table-hygiene` / `trigger-delta` / `rewrite-rehearsal` |
+| `.ts` | 11 | `drift-fix-plan` / `dump-direction` / `local-json-round` / `parse-decision` / `rewrite-rehearsal` / `same-repo-rehearsal` / `schedule-families` / `scope-audit` / `scope-backfill` / `table-hygiene` / `trigger-delta` |
 | `.mjs` | 6 | `policy-audit` / `policy-triage-check` / `release-check` / `repo-cell-audit` / `repo-remote-audit` / `shadow-run` |
 | `.d.mts` | 2 | `repo-cell-audit.d.mts` / `repo-remote-audit.d.mts`（`.mjs` 的手写类型声明） |
 
@@ -116,21 +119,24 @@ exit=0
 若要真覆盖 `.mjs`，得再开 `allowJs: true` + `checkJs: true`。实测代价：
 
 ```
-TOTAL = 172
+TOTAL = 186
 ```
 
 | 文件 | 错误数 |
 | --- | --- |
-| `scripts/policy-triage-check.mjs` | 91 |
-| `scripts/release-check.mjs` | 46 |
-| `scripts/policy-audit.mjs` | 25 |
+| `scripts/policy-triage-check.mjs` | 95 |
+| `scripts/release-check.mjs` | 52 |
+| `scripts/policy-audit.mjs` | 29 |
 | `scripts/shadow-run.mjs` | 10 |
 | `scripts/repo-cell-audit.mjs` | 0 |
 | `scripts/repo-remote-audit.mjs` | 0 |
 
 按错误码：TS7006 = 69、TS7053 = 38、TS2322 = 17、TS7005 = 17、TS2339 = 10、TS7034 = 8、
 TS2345 = 5、TS7031 = 5、TS2532 = 2、TS2353 = 1。
-其中**隐式 any 合计 132 处（69+38+17+8），占 172 的 77%**；剩下 40 处才是真正的类型不匹配。
+其中**隐式 any 合计 132 处（69+38+17+8），占 186 的 71%**；剩下 40 处才是真正的类型不匹配。
+
+> 说明：186 是开 `allowJs+checkJs` 后的实测错误数（`policy-triage-check` 95 / `release-check` 52 /
+> `policy-audit` 29 / `shadow-run` 10），而 `.ts` 子集纳入门禁的即时代价是 **0**。
 
 > 顺带一个反直觉的事实：`repo-cell-audit.mjs` 与 `repo-remote-audit.mjs` 是 0 错，
 > **不是因为它们写得好**，而是因为它们旁边各有一个手写 `.d.mts`——TS 解析 import 时
@@ -194,7 +200,7 @@ TS 报它，是因为 `noUncheckedIndexedAccess: true` 把 `a[i]` / `b[i]` 标�
    下一个写脚本的人会撞门——这是好事，但要有预期：本轮新增的 `table-hygiene.ts`
    自己就写了 `!` 来绕。
 3. **`.mjs` 进不来**：`allowJs` 默认 false（§1.4）。要真覆盖 6 个 `.mjs`，
-   还需开 `allowJs` + `checkJs`，代价是 **172 处错误**，其中 77% 是隐式 any 噪音。
+   还需开 `allowJs` + `checkJs`，代价是 **186 处错误**，其中 71% 是隐式 any 噪音。
 4. **触碰 CI 基线**：`verify.yml` 的 typecheck 步骤就是 `pnpm typecheck`，改 include
    等于改这条步骤的覆盖面。但今天它的结果是 0 错，所以**这一步是加严而不是变红**。
 
@@ -209,9 +215,9 @@ TS 报它，是因为 `noUncheckedIndexedAccess: true` 把 `a[i]` / `b[i]` 标�
 | --- | --- | --- |
 | 第 1 档 | `table-hygiene.ts` / `trigger-delta.ts` / `drift-fix-plan.ts` / `dump-direction.ts` | 用临时配置量该档错误数：**≤ 5 且修法显然 → 先修再纳入**；> 5 → 停在当前档，列出清单交给人 |
 | 第 2 档 | 其余 6 个 `.ts` | 同上 |
-| 第 3 档 | 6 个 `.mjs` | 逐文件收敛：每个 `.mjs` 单独降到 0 才并入 `allowJs`；**禁止一次性把 172 处一起改** |
+| 第 3 档 | 6 个 `.mjs` | 逐文件收敛：每个 `.mjs` 单独降到 0 才并入 `allowJs`；**禁止一次性把 186 处一起改** |
 
-**优点**：把「一次性改 172 处」的恐惧，拆成「一次改 3 处」的实际动作。每一档都是
+**优点**：把「一次性改 186 处」的恐惧，拆成「一次改 3 处」的实际动作。每一档都是
 review 得住的 diff。
 
 **缺点**：档与档之间会出现「有的脚本受门禁、有的不受」的不一致期，读代码的人得先查
@@ -243,7 +249,7 @@ review 得住的 diff。
 | 治「类型错」 | ✅ | ✅（分档） | ❌ |
 | 治「脚本跑不起来」 | ❌ | ❌ | ✅ |
 | 治「零 CI 执行」 | ❌ | ❌ | ✅（但只治点名的几个） |
-| 即时成本 | 0（`.ts`）/ 172 处（`.mjs`） | 每档 ≤ 5 处 | 一张期望退出码表 |
+| 即时成本 | 0（`.ts`）/ 186 处（`.mjs`） | 每档 ≤ 5 处 | 一张期望退出码表 |
 | review 难度 | 高（`.mjs` 混进来） | 低 | 低 |
 | 引入不一致期 | ❌ | ⚠️ 有 | ⚠️ 有 |
 
@@ -276,9 +282,9 @@ review 得住的 diff。
 本步**不改** `package.json`、`src\`、`tests\`、发布产物——`scripts\` 不在
 `package.json` 的 `files` 里，所以门禁加严**不影响打包内容**。
 
-### 第 3 步（可延后）：`.mjs` 的 172 处另开一轮
+### 第 3 步（可延后）：`.mjs` 的 186 处另开一轮
 
-**不要和第 2 步混在一起做。** 172 处里 132 处是隐式 any（清噪）、40 处才是真类型错；
+**不要和第 2 步混在一起做。** 186 处里 132 处是隐式 any（清噪）、40 处才是真类型错；
 混成一次 diff，review 的人看不出哪一处是行为变化。
 
 **判据**：逐文件收敛——`policy-triage-check.mjs`（91）→ `release-check.mjs`（46）→
@@ -299,7 +305,7 @@ review 得住的 diff。
 
 ### 为什么不直接选 A 也不直接选 C
 
-- **不直接选 A**：`.mjs` 的 172 处会把一次「加严门槛」的改动，变成一次「大扫除」，
+- **不直接选 A**：`.mjs` 的 186 处会把一次「加严门槛」的改动，变成一次「大扫除」，
   两件事混在一起，review 与回退都变难。
 - **不直接选 C**：本轮发现的问题全是类型错，**C 一处都抓不到**。
 - **推荐是 B + C 各做一件**：B 治类型、C 治执行率，两件事互不替代。

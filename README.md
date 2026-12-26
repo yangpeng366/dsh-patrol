@@ -764,10 +764,10 @@ only file read is `../skills/<name>/SKILL.md` (`lib/index.js:886`).
 - `scripts/` holds maintainer tools (`shadow-run.mjs`, `policy-audit.mjs`, `same-repo-rehearsal.ts`,
 `repo-cell-audit.mjs`, `repo-remote-audit.mjs`, `local-json-round.ts`, `rewrite-rehearsal.ts`,
 `scope-audit.ts`, `drift-fix-plan.ts`, `dump-direction.ts`, `trigger-delta.ts`, `table-hygiene.ts`).
-A packaged install has no `scripts/` directory, so run them from a clone. The `.ts` ones are also
-**outside the type gate**: `tsconfig.json` includes only `src/**/*.ts`, `tests/**/*.ts` and
-`tsdown.config.ts`, so a type error in a script does not turn CI red — run the script once instead of
-trusting `pnpm typecheck`. See
+A packaged install has no `scripts/` directory, so run them from a clone. The `.ts` ones **are**
+inside the type gate now: `tsconfig.json` also includes `scripts/**/*.ts` and `scripts/**/*.mts`,
+so a type error in a `.ts` script turns CI red. The six `.mjs` ones are still outside it
+(`allowJs` is off) — run those once instead of trusting `pnpm typecheck`. See
 [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md).
 
 ### 6. Uninstall
@@ -807,16 +807,16 @@ Read more: `docs/direction-snapshot.md`.
 
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # vitest run — 513 tests
+pnpm test        # vitest run — 520 tests
 pnpm build       # tsdown
 ```
 
-Current state: 513 tests in 36 files; build produces `lib/index.js` + `lib/index.d.ts`.
-The type gate reaches `scripts/` only through the import graph: a script that a test imports **is**
-type-checked — the in-flight `scripts/schedule-families.ts` in this tree is caught by
-`pnpm typecheck` exactly that way — while a script that is only ever run from the command line
-(`table-hygiene.ts`, `trigger-delta.ts`, `parse-decision.ts`) and every `.mjs` are not checked at
-all. See [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md).
+Current state: 520 tests in 38 files; build produces `lib/index.js` + `lib/index.d.ts`.
+The type gate reaches `scripts/` explicitly now: `tsconfig.json` includes `scripts/**/*.ts` and
+`scripts/**/*.mts`, so all 13 `.ts` / `.d.mts` files are checked whether or not a test imports them,
+and `tests/scripts-typecheck-gate.spec.ts` proves the gate can still go red. The six `.mjs` scripts
+remain outside it (`allowJs` is off). See
+[`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md).
 
 CI runs these four steps on every push to `main` and every pull request, on a clean runner
 (`.github/workflows/verify.yml`): `pnpm install --frozen-lockfile`, then `pnpm typecheck`, then

@@ -77,8 +77,8 @@ Trigger，在版本化 Policy 下过闸，通过的开 Ticket 并派发，最后
 | `docs/decision-reasons.md` | 判决口径事实源：每个 `verdict` / `reason` 取值的触发条件、出处 file:line、人该怎么读、会不会改列 |
 | `docs/dispatch-ledger.md` | 派活账本口径与边界：键的粒度（为何是 trigger id）、落盘格式与失败语义、路径、为什么写回改为从账本补交、已知缺口 |
 | `docs/table-hygiene-20261219.md` | 今日表体体检报告（3 个全空行 / 1 个自指行）与随附的复核单、交接单使用说明 |
-| `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**仍是提案，未落地**） |
-| `tests/` | 36 个文件 / 513 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
+| `docs/proposals/scripts-typecheck-gate.md` | 提案：`scripts\` 纳入类型门禁的三条路径与代价（**第 2 步已落地**：`.ts` / `.mts` 已显式纳入 `tsconfig`；`.mjs` 仍是残余盲区） |
+| `tests/` | 38 个文件 / 520 例，钉住闸门、词表、指纹、日志、审计、快照校验 |
 
 ## 4. 常用命令
 
@@ -132,13 +132,12 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 **生产路径**写的日志里按 `reason=schedule-unset` 查；并行改动已把 `unset` 族接上（工作树中），
 但引擎侧的空集合标记还欠着（§7.12 那条不对称）——见 §7.21。
 
-> `scripts\` **不在 `tsconfig.json` 的 include 里**（`tsconfig.json:16` 只有 `src/**/*.ts`、
-> `tests/**/*.ts`、`tsdown.config.ts`），**但 tsc 顺着 import 走，所以分两类**：**有**类型门禁的
-> 是被 `tests/` 直接或间接 import 的脚本（`local-json-round.ts` / `drift-fix-plan.ts` /
-> `schedule-families.ts` / `dump-direction.ts` / `rewrite-rehearsal.ts` / `same-repo-rehearsal.ts` /
-> `scope-audit.ts` / `scope-backfill.ts`）；**没有**类型门禁的是只被当命令行跑、没有任何测试
-> import 的脚本（`table-hygiene.ts` / `trigger-delta.ts` / `parse-decision.ts`）与全部 `.mjs`
-> （`allowJs` 默认 false）。改完没有门禁的脚本只能靠「跑一次」验证。提案见
+> `scripts\` 下**类型门禁的 `.ts` 已显式纳入**（`tsconfig.json:16` 的 include 现为 `src/**/*.ts`、
+> `tests/**/*.ts`、`tsdown.config.ts`、`scripts/**/*.ts`、`scripts/**/*.mts`），**13 个文件
+> （11 个 `.ts` + 2 个 `.d.mts`）逐个在 `tsc` 的程序里**，不再靠「谁 import 了谁」这种会随
+> 测试写法漂移的偶然覆盖面。**仍然没有**类型门禁的是 6 个 `.mjs`（`allowJs` 默认 false；
+> `repo-cell-audit.mjs` / `repo-remote-audit.mjs` 靠旁边手写的 `.d.mts` 顶替，本体不被检查）
+> ——逐个降错再纳入是提案 §5 的路线，尚未开始。残余盲区见
 > [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)。
 
 ## 5. 改动规矩
@@ -151,15 +150,13 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 3. **UTF-8 无 BOM。** 源文件、决策日志、写入表的文本都不带 BOM。
 4. **提交前必跑** `pnpm typecheck` + `pnpm test` + `node scripts/release-check.mjs`，三者全绿才算完。
 5. **不要 `git commit` / `git push`。** 改动留在工作区，交由人来提交。
-6. **记住 `scripts\` 的类型门禁按 import 图走，不按目录。** `tsconfig.json:16` 的 include 只有
-   `src/**/*.ts`、`tests/**/*.ts`、`tsdown.config.ts`——`scripts\` 不在列表里，**但 tsc 顺着
-   import 走**：被 `tests/` 直接或间接 import 的脚本**有**门禁（如 `scripts/local-json-round.ts`
-   ← `tests/local-json-round.spec.ts:32`），只被当命令行跑、没人 import 的**没有**
-   （`table-hygiene.ts` / `trigger-delta.ts` / `parse-decision.ts`，以及全部 `.mjs`）。所以
-   「`scripts\` 没有类型门禁」这句话只对**新写的、没人 import 的脚本**成立：改完这类脚本
-   至少要**跑一次**（并看退出码），别把「没报错」当成「类型没问题」。怎么把 `scripts\` 整目录
-   纳入门禁是**提案**（尚未落地）：见
-   [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)。
+6. **`.ts` 脚本改完照样过类型门禁，`.mjs` 脚本仍要自己跑一次。** `tsconfig.json:16` 的 include
+   现在显式含 `scripts/**/*.ts` 与 `scripts/**/*.mts`，`scripts\` 下 13 个文件（11 个 `.ts` +
+   2 个 `.d.mts`）逐个在 `tsc` 的程序里，`pnpm typecheck` 会替你把关——新增脚本也自动进，
+   不靠「有没有测试 import 它」。**没进**的只剩 6 个 `.mjs`（`allowJs` 默认 false；
+   `repo-cell-audit.mjs` / `repo-remote-audit.mjs` 被旁边手写的 `.d.mts` 顶替，本体不被检查）：
+   改完这类脚本至少要**跑一次**（并看退出码），别把「没报错」当成「类型没问题」。盲区清单与
+   收敛路线见 [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)。
 
 ## 6. 接口速查
 
@@ -191,7 +188,7 @@ node src/cli.ts row <id> --source local-json --tasks-file <path>   # 三态三�
 | 步 | 命令 | 通过标志 |
 | --- | --- | --- |
 | `typecheck` | `pnpm typecheck` | 退出码 0（`tsc --noEmit` 零错） |
-| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 36 文件 / 513 例全过；同一轮顺带落下 `vitest-junit.xml` |
+| `test` | `pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=vitest-junit.xml` | 38 文件 / 520 例全过；同一轮顺带落下 `vitest-junit.xml` |
 | `decision prompt + parser` | `pnpm exec vitest run tests/parse-decision.spec.ts` | 退出码 0 |
 | `release check` | `node scripts/release-check.mjs` | 打印 `RESULT: PASS`（含 tarball 条目数 / 字节数 / sha256） |
 | `same-repo rehearsal` | `node scripts/same-repo-rehearsal.ts` | `scenarios=5 passed=5 failed=0`，退出码 0 |
@@ -403,7 +400,7 @@ vitest；要带 reporter 只能直接调 `pnpm exec vitest run`，见 §7.23）�
   `engine.runRound()`。**引擎侧的空集合标记仍待补**（`src/core/engine.ts:489`，§7.12 那条不对称）：
   审计一旦回放未填族而引擎不在空集合时写标记，重启后旧的未填行会一直挂着。
 
-### 7.22 「`scripts\` 没有类型门禁」这句话，只对一半脚本成立
+### 7.22 「`scripts\` 没有类型门禁」——曾经只对一半脚本成立，现在只剩 `.mjs`
 
 - 症状：本轮工作树里新增的 `scripts/schedule-families.ts` 报 `TS2322`
   （`scripts/schedule-families.ts(28,3): Type 'ScheduleState | undefined' is not assignable to type
@@ -419,10 +416,12 @@ vitest；要带 reporter 只能直接调 `pnpm exec vitest run`，见 §7.23）�
   （`tests/parse-decision.spec.ts:22` 是**用子进程跑**它，不是 import），以及全部 `.mjs`
   （`allowJs` 默认 false；`repo-cell-audit.mjs` / `repo-remote-audit.mjs` 靠旁边手写的 `.d.mts`
   顶替，本体不被检查——见提案 §1.4）；
-- 对策：改脚本前先问一句「**有没有测试 import 它**」——有，typecheck 会替你把关；没有，就得
-  **自己跑一次**并看退出码（新脚本尤其如此）。这正是提案
-  [`docs/proposals/scripts-typecheck-gate.md`](docs/proposals/scripts-typecheck-gate.md)
-  想一次性解决的：把整目录纳入门禁，别让人去记这张表。
+- 对策：**已落地**——`tsconfig.json:16` 的 include 现在显式含 `scripts/**/*.ts` 与
+  `scripts/**/*.mts`，`scripts/` 下 13 个文件（11 个 `.ts` + 2 个 `.d.mts`）逐个在 `tsc` 的程序里，
+  「谁 import 了谁」不再是门禁的判据；门禁本身由 `tests/scripts-typecheck-gate.spec.ts` 钉住
+  （临时目录造坏样本 → 必红；改好 → 必绿，防「恒绿」的假门禁），另有
+  `tests/scripts-smoke.spec.ts` 把四个脚本的退出码写死。**仍未纳入的是 6 个 `.mjs`**
+  （`allowJs` 默认 false），收敛路线见提案 §5。
 
 ### 7.23 CI 红了只看到一行红勾，拿不到失败明细
 

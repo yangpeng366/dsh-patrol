@@ -40,7 +40,21 @@
   而唯一的找回办法是**再派一次**——那正是要掐掉的重复。现在派活账本把那一轮的结果（stage + 成就）
   一起存下，写回若没落进行里，从账本补交；写回账本说了算它落没落（`src/runner.ts:96-109`）。
   口径与边界见 `docs/dispatch-ledger.md`。
-  测试：`tests/dispatch-ledger.spec.ts` 18 例；全仓 36 文件 513 例、typecheck 零错。
+  测试：`tests/dispatch-ledger.spec.ts` 18 例；全仓 38 文件 520 例、typecheck 零错。
+- **`scripts/` 的 `.ts` 子集纳入类型门禁（提案第 2 步落地）。** `tsconfig.json` 的 include 现在显式含
+  `scripts/**/*.ts` 与 `scripts/**/*.mts`——此前 `scripts/` 下只有被测试 import 的 8 个 `.ts` 顺带进了
+  `tsc` 的程序，`parse-decision.ts` / `table-hygiene.ts` / `trigger-delta.ts` 这三个「只被当命令行跑、
+  没人 import」的脚本**没有**任何门禁（AGENTS.md §7.22 记着这件事）。现在 13 个文件（11 个 `.ts` +
+  2 个 `.d.mts`）逐个在类型程序里，`pnpm typecheck` 实测 0 错，纳入的即时代价为 0。
+  - **门禁自证**：`tests/scripts-typecheck-gate.spec.ts`（3 例）——`tsconfig` 的 include 结构断言、
+    13 个文件逐个在 `--listFiles` 里、以及**临时目录里的坏样本必红 / 好样本回到绿**的正反对照
+    （防「恒绿」的假门禁；样本只落系统临时目录，仓内不留垃圾）。
+  - **脚本冒烟**：`tests/scripts-smoke.spec.ts`（4 例）——四个脚本的退出码逐条写死
+    （`table-hygiene.ts` 无参 2、`trigger-delta.ts --help` 0、`parse-decision.ts --help` 0、
+    `shadow-run.mjs` 只做 `node --check` 语法自检——它真跑会连真表）。
+  - **`.mjs` 仍未纳入**（`allowJs` 默认 false；实测开 `allowJs+checkJs` 是 186 处错误，且
+    `repo-cell-audit.mjs` / `repo-remote-audit.mjs` 被旁边的 `.d.mts` 顶替）：逐个降错再纳入，
+    路线见 `docs/proposals/scripts-typecheck-gate.md` §5。
 
 ### Changed
 
@@ -60,7 +74,7 @@
   免得又被当 `ENOENT` 吞成空账），`ENOTDIR` 归成同一句。**两张账本（Dispatch / Writeback）同改**。
   `tests/dispatch-ledger.spec.ts` 把原来混合的「failed ledger append」用例拆开并补齐四条跨平台护栏：
   record 返回 `{ok:false}`、注入桩走 `onDispatchLedgerError` 不打断轮次、坏路径 `read()` 抛错、
-  坏路径令整轮 reject 且不派活；`tests/writeback-ledger.spec.ts` 加一条坏路径护栏。全仓 36 文件 513 例。
+  坏路径令整轮 reject 且不派活；`tests/writeback-ledger.spec.ts` 加一条坏路径护栏。全仓 38 文件 520 例。
 
 - **同一轮内同一张票被派两次——已修。** `createEngine()` 曾把 `sink.start` 接到 `dispatcher.dispatch(...)`，
   而 `PatrolRunner` 自己也会派一次 → 一轮内同一张票两次派发（自 `e6e5d05` 起）。现在 `createEngine()`
